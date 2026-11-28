@@ -1,0 +1,569 @@
+#pragma once
+// jbwapi_unit_commands: encode BWAPIC::UnitCommand (JBWAPI client ingress) into
+// classic 1.16.1 legacy packets. Bridge feeds those to translate_commands() then
+// scr::send_command() — same path as scripted_opening.
+//
+// Pure C++ (no Windows). Unit refs use BWAPI id + 1 (0 = null), matching
+// opening/encode.h. Type-dependent special cases (Carrier/Reaver/Train morph)
+// use optional unitType / targetType from GameData.units[].type.
+#include <cstdint>
+#include <vector>
+
+namespace jbwapi_cmds {
+
+// Mirror of BWAPI::UnitCommandTypes::Enum (vendor UnitCommandType.h).
+namespace UCT {
+enum : int {
+  Attack_Move = 0,
+  Attack_Unit,
+  Build,
+  Build_Addon,
+  Train,
+  Morph,
+  Research,
+  Upgrade,
+  Set_Rally_Position,
+  Set_Rally_Unit,
+  Move,
+  Patrol,
+  Hold_Position,
+  Stop,
+  Follow,
+  Gather,
+  Return_Cargo,
+  Repair,
+  Burrow,
+  Unburrow,
+  Cloak,
+  Decloak,
+  Siege,
+  Unsiege,
+  Lift,
+  Land,
+  Load,
+  Unload,
+  Unload_All,
+  Unload_All_Position,
+  Right_Click_Position,
+  Right_Click_Unit,
+  Halt_Construction,
+  Cancel_Construction,
+  Cancel_Addon,
+  Cancel_Train,
+  Cancel_Train_Slot,
+  Cancel_Morph,
+  Cancel_Research,
+  Cancel_Upgrade,
+  Use_Tech,
+  Use_Tech_Position,
+  Use_Tech_Unit,
+  Place_COP,
+  None,
+  Unknown
+};
+}
+
+// BWAPI Orders::Enum ids used as 0x15 order bytes / 0x0c raceDependant.
+namespace Ord {
+enum : int {
+  Move = 6,
+  Attack1 = 8,
+  AttackUnit = 10,
+  AttackMove = 14,
+  TowerAttack = 19,
+  DroneStartBuild = 25,
+  PlaceBuilding = 30,
+  PlaceProtossBuilding = 31,
+  Repair = 34,
+  PlaceAddon = 36,
+  RallyPointUnit = 39,
+  RallyPointTile = 40,
+  BuildNydusExit = 46,
+  Follow = 49,
+  CarrierAttack = 53,
+  ReaverAttack = 59,
+  BuildingLand = 71,
+  Harvest1 = 79,
+  PickupTransport = 94,
+  PickupBunker = 95,
+  MoveUnload = 112,
+  Patrol = 152,
+  CTFCOP2 = 155
+};
+}
+
+// Common BWAPI UnitTypes::Enum ids used for special cases.
+namespace UT {
+enum : int {
+  Terran_Marine = 0,
+  Terran_Vulture = 2,
+  Terran_SCV = 7,
+  Terran_Dropship = 11,
+  Terran_Bunker = 125,
+  Zerg_Larva = 35,
+  Zerg_Zergling = 37,
+  Zerg_Hydralisk = 38,
+  Zerg_Mutalisk = 43,
+  Zerg_Overlord = 42,
+  Zerg_Infested_Terran = 40,
+  Zerg_Hatchery = 131,
+  Zerg_Lair = 132,
+  Zerg_Spire = 141,
+  Zerg_Creep_Colony = 143,
+  Zerg_Nydus_Canal = 136,
+  Protoss_Probe = 64,
+  Protoss_Carrier = 71,
+  Protoss_Reaver = 83,
+  Protoss_Shuttle = 69,
+  Hero_Gantrithor = 73,
+  Hero_Warbringer = 84,
+  Hero_Yggdrasill = 170,
+  None = 228
+};
+}
+
+// Common TechTypes::Enum for Use_Tech (toggle techs only; others need order id).
+namespace Tech {
+enum : int {
+  Stim_Packs = 0,
+  Tank_Siege_Mode = 5,
+  Spider_Mines = 3,
+  Personnel_Cloaking = 9,
+  Cloaking_Field = 10,
+  Burrowing = 11,
+  Archon_Warp = 14,
+  Dark_Archon_Meld = 15,
+  Healing = 34
+};
+}
+
+struct Cmd {
+  int type = UCT::None;       // UnitCommandTypes
+  int unitIndex = -1;         // BWAPI unit id
+  int targetIndex = -1;       // BWAPI unit id or -1
+  int x = 0;
+  int y = 0;
+  int extra = 0;
+  int unitType = -1;          // GameData.units[unitIndex].type; -1 if unknown
+  int targetType = -1;        // GameData.units[targetIndex].type; -1 if unknown
+  int selfRace = 1;           // BWAPI Races: Zerg=0 Terran=1 Protoss=2 (build order byte)
+};
+
+// JBWAPI UnitCommand defaults x/y to Position.None (32000, 32032) for
+// unit-targeted commands (Right_Click_Unit, Gather, Attack_Unit, …). Classic
+// BWAPI/SCR packets need the target's pixel coords — Pluto's own AI path
+// always fills them. Sentinel Positions use x>=32000 (None/Invalid/Unknown).
+inline bool is_bwapi_position_sentinel(int x, int y) {
+  return x >= 32000 || y >= 32000 || x < 0 || y < 0;
+}
+
+// When the client left sentinel coords but named a target unit, copy that
+// unit's Snapshot position into the command. Returns true if patched.
+inline bool fill_target_position_if_sentinel(Cmd& c, int target_pos_x, int target_pos_y) {
+  if (c.targetIndex < 0 || !is_bwapi_position_sentinel(c.x, c.y)) return false;
+  if (target_pos_x < 0 || target_pos_y < 0 || target_pos_x >= 32000 || target_pos_y >= 32000)
+    return false;
+  c.x = target_pos_x;
+  c.y = target_pos_y;
+  return true;
+}
+
+inline void put16(std::vector<uint8_t>& b, int v) {
+  b.push_back(static_cast<uint8_t>(v & 0xff));
+  b.push_back(static_cast<uint8_t>((v >> 8) & 0xff));
+}
+
+inline bool encodable_id(int id) { return id >= 0 && id < 0xffff; }
+
+inline void select_one(std::vector<uint8_t>& b, int unit_id) {
+  b.push_back(0x09);
+  b.push_back(1);
+  put16(b, unit_id + 1);
+}
+
+inline void select_two(std::vector<uint8_t>& b, int a, int b_id) {
+  b.push_back(0x09);
+  b.push_back(2);
+  put16(b, a + 1);
+  put16(b, b_id + 1);
+}
+
+inline int build_order_byte(int race) {
+  if (race == 0) return Ord::DroneStartBuild;
+  if (race == 2) return Ord::PlaceProtossBuilding;
+  return Ord::PlaceBuilding;
+}
+
+inline int race_of_unit_type(int type) {
+  // Minimal race table for build/land path when selfRace alone is wrong.
+  if (type < 0) return -1;
+  if (type >= 0 && type <= 34) return 1;    // Terran units/buildings cluster (approx)
+  if (type >= 35 && type <= 62) return 0;   // Zerg
+  if (type >= 64 && type <= 105) return 2;  // Protoss
+  if (type >= 106 && type <= 130) return 1; // Terran buildings
+  if (type >= 131 && type <= 152) return 0; // Zerg buildings
+  if (type >= 154 && type <= 175) return 2; // Protoss buildings
+  return -1;
+}
+
+inline bool is_addon_type(int type) {
+  // Machine Shop, Comsat, Nuclear Silo, Control Tower, Physics Lab, Covert Ops,
+  // Reactor, Academy is NOT addon; common addons:
+  return type == 120 || type == 107 || type == 108 || type == 114 || type == 115
+      || type == 116 || type == 117 || type == 122;
+}
+
+inline bool is_building_type(int type) {
+  return (type >= 106 && type <= 152) || (type >= 154 && type <= 175) || type == 131;
+}
+
+inline void right_click(std::vector<uint8_t>& b, int x, int y, int target_id,
+                        int target_type, bool queued) {
+  b.push_back(0x14);
+  put16(b, x);
+  put16(b, y);
+  put16(b, target_id < 0 ? 0 : target_id + 1);
+  put16(b, target_type < 0 ? UT::None : target_type);
+  b.push_back(queued ? 1 : 0);
+}
+
+inline void targeted_order(std::vector<uint8_t>& b, int x, int y, int target_id,
+                           int order, bool queued) {
+  b.push_back(0x15);
+  put16(b, x);
+  put16(b, y);
+  put16(b, target_id < 0 ? 0 : target_id + 1);
+  put16(b, UT::None);
+  b.push_back(static_cast<uint8_t>(order));
+  b.push_back(queued ? 1 : 0);
+}
+
+// Queued bit lives in UnitCommand.extra for some commands; BWAPI packs it as
+// (extra & 1) for movement-style commands. Match client UnitCommand::isQueued.
+inline bool queued_bit(const Cmd& c) { return (c.extra & 1) != 0; }
+
+// Returns empty vector when the command cannot be encoded (unsupported / bad ids).
+// On success: Select (+ optional second select) then action packet(s).
+inline std::vector<uint8_t> encode_legacy(const Cmd& c) {
+  std::vector<uint8_t> b;
+  if (!encodable_id(c.unitIndex)) return b;
+
+  const int ut = c.unitType;
+  const int tt = c.targetType;
+  const bool q = queued_bit(c);
+
+  // Archon warp / Dark Archon meld: select both units, then merge opcode.
+  if (c.type == UCT::Use_Tech_Unit
+      && (c.extra == Tech::Archon_Warp || c.extra == Tech::Dark_Archon_Meld)) {
+    if (!encodable_id(c.targetIndex)) return {};
+    select_two(b, c.unitIndex, c.targetIndex);
+    b.push_back(c.extra == Tech::Dark_Archon_Meld ? 0x5a : 0x2a);
+    return b;
+  }
+
+  select_one(b, c.unitIndex);
+
+  switch (c.type) {
+    case UCT::Attack_Move:
+      if (ut == UT::Zerg_Infested_Terran)
+        targeted_order(b, c.x, c.y, -1, Ord::Attack1, q);
+      else
+        targeted_order(b, c.x, c.y, -1, Ord::AttackMove, q);
+      break;
+    case UCT::Attack_Unit: {
+      if (!encodable_id(c.targetIndex)) return {};
+      int order = Ord::Attack1;
+      if (ut == UT::Protoss_Carrier || ut == UT::Hero_Gantrithor) order = Ord::CarrierAttack;
+      else if (ut == UT::Protoss_Reaver || ut == UT::Hero_Warbringer) order = Ord::ReaverAttack;
+      else if (is_building_type(ut)) order = Ord::TowerAttack;
+      targeted_order(b, c.x, c.y, c.targetIndex, order, q);
+      break;
+    }
+    case UCT::Build: {
+      const int built = c.extra;
+      if (ut == UT::Zerg_Nydus_Canal && built == UT::Zerg_Nydus_Canal) {
+        b.push_back(0x0c);
+        b.push_back(static_cast<uint8_t>(Ord::BuildNydusExit));
+        put16(b, c.x);
+        put16(b, c.y);
+        put16(b, built);
+      } else if (is_addon_type(built)) {
+        b.push_back(0x0c);
+        b.push_back(static_cast<uint8_t>(Ord::PlaceAddon));
+        put16(b, c.x);
+        put16(b, c.y);
+        put16(b, built);
+      } else {
+        int race = race_of_unit_type(built);
+        if (race < 0) race = c.selfRace;
+        b.push_back(0x0c);
+        b.push_back(static_cast<uint8_t>(build_order_byte(race)));
+        put16(b, c.x);
+        put16(b, c.y);
+        put16(b, built);
+      }
+      break;
+    }
+    case UCT::Build_Addon: {
+      // Host tile + (4,1); extra = addon type. x/y from client already set by JBWAPI.
+      b.push_back(0x0c);
+      b.push_back(static_cast<uint8_t>(Ord::PlaceAddon));
+      put16(b, c.x);
+      put16(b, c.y);
+      put16(b, c.extra);
+      break;
+    }
+    case UCT::Train: {
+      const int trained = c.extra;
+      if (ut == UT::Zerg_Larva || ut == UT::Zerg_Mutalisk || ut == UT::Zerg_Hydralisk) {
+        b.push_back(0x23);
+        put16(b, trained);
+      } else if (ut == UT::Zerg_Hatchery || ut == UT::Zerg_Lair || ut == UT::Zerg_Spire
+                 || ut == UT::Zerg_Creep_Colony) {
+        b.push_back(0x35);
+        put16(b, trained);
+      } else if (ut == UT::Protoss_Carrier || ut == UT::Hero_Gantrithor
+                 || ut == UT::Protoss_Reaver || ut == UT::Hero_Warbringer) {
+        b.push_back(0x27);
+      } else {
+        b.push_back(0x1f);
+        put16(b, trained);
+      }
+      break;
+    }
+    case UCT::Morph: {
+      if (is_building_type(c.extra)) {
+        b.push_back(0x35);
+        put16(b, c.extra);
+      } else {
+        b.push_back(0x23);
+        put16(b, c.extra);
+      }
+      break;
+    }
+    case UCT::Research:
+      b.push_back(0x30);
+      b.push_back(static_cast<uint8_t>(c.extra));
+      break;
+    case UCT::Upgrade:
+      b.push_back(0x32);
+      b.push_back(static_cast<uint8_t>(c.extra));
+      break;
+    case UCT::Set_Rally_Position:
+      targeted_order(b, c.x, c.y, -1, Ord::RallyPointTile, false);
+      break;
+    case UCT::Set_Rally_Unit:
+      if (!encodable_id(c.targetIndex)) return {};
+      targeted_order(b, c.x, c.y, c.targetIndex, Ord::RallyPointUnit, false);
+      break;
+    case UCT::Move:
+      // Remaster SCR: Pluto opening encode uses 0x14 ground right-click for Move
+      // (null target, type None). 0x15+Orders::Move does not drive workers to
+      // build/scout tiles — Live C pylon builder / natural probe stall after
+      // gather RC-fix. Keep Attack_Move as 0x15 AttackMove.
+      right_click(b, c.x, c.y, -1, UT::None, q);
+      break;
+    case UCT::Patrol:
+      targeted_order(b, c.x, c.y, -1, Ord::Patrol, q);
+      break;
+    case UCT::Hold_Position:
+      b.push_back(0x2b);
+      b.push_back(q ? 1 : 0);
+      break;
+    case UCT::Stop:
+      if (ut == UT::Protoss_Reaver || ut == UT::Hero_Warbringer) b.push_back(0x1c);
+      else if (ut == UT::Protoss_Carrier || ut == UT::Hero_Gantrithor) b.push_back(0x1b);
+      else {
+        b.push_back(0x1a);
+        b.push_back(q ? 1 : 0);
+      }
+      break;
+    case UCT::Follow:
+      if (!encodable_id(c.targetIndex)) return {};
+      targeted_order(b, c.x, c.y, c.targetIndex, Ord::Follow, q);
+      break;
+    case UCT::Gather:
+      if (!encodable_id(c.targetIndex)) return {};
+      targeted_order(b, c.x, c.y, c.targetIndex, Ord::Harvest1, q);
+      break;
+    case UCT::Return_Cargo:
+      b.push_back(0x1e);
+      b.push_back(q ? 1 : 0);
+      break;
+    case UCT::Repair:
+      if (!encodable_id(c.targetIndex)) return {};
+      targeted_order(b, c.x, c.y, c.targetIndex, Ord::Repair, q);
+      break;
+    case UCT::Burrow:
+      b.push_back(0x2c);
+      b.push_back(0);
+      break;
+    case UCT::Unburrow:
+      b.push_back(0x2d);
+      b.push_back(0);
+      break;
+    case UCT::Cloak:
+      b.push_back(0x21);
+      b.push_back(0);
+      break;
+    case UCT::Decloak:
+      b.push_back(0x22);
+      b.push_back(0);
+      break;
+    case UCT::Siege:
+      b.push_back(0x26);
+      b.push_back(0);
+      break;
+    case UCT::Unsiege:
+      b.push_back(0x25);
+      b.push_back(0);
+      break;
+    case UCT::Lift:
+      b.push_back(0x2f);
+      b.push_back(0);
+      b.push_back(0);
+      b.push_back(0);
+      b.push_back(0);
+      break;
+    case UCT::Land:
+      b.push_back(0x0c);
+      b.push_back(static_cast<uint8_t>(Ord::BuildingLand));
+      put16(b, c.x);
+      put16(b, c.y);
+      put16(b, ut < 0 ? UT::None : ut);
+      break;
+    case UCT::Load: {
+      if (!encodable_id(c.targetIndex)) return {};
+      if (ut == UT::Terran_Bunker)
+        targeted_order(b, c.x, c.y, c.targetIndex, Ord::PickupBunker, q);
+      else if (ut == UT::Terran_Dropship || ut == UT::Protoss_Shuttle || ut == UT::Zerg_Overlord
+               || ut == UT::Hero_Yggdrasill)
+        targeted_order(b, c.x, c.y, c.targetIndex, Ord::PickupTransport, q);
+      else
+        right_click(b, c.x, c.y, c.targetIndex, tt < 0 ? UT::None : tt, q);
+      break;
+    }
+    case UCT::Unload:
+      if (!encodable_id(c.targetIndex)) return {};
+      b.push_back(0x29);
+      put16(b, c.targetIndex + 1);
+      break;
+    case UCT::Unload_All:
+      if (ut == UT::Terran_Bunker) {
+        b.push_back(0x28);
+        b.push_back(0);
+      } else
+        targeted_order(b, c.x, c.y, -1, Ord::MoveUnload, q);
+      break;
+    case UCT::Unload_All_Position:
+      targeted_order(b, c.x, c.y, -1, Ord::MoveUnload, q);
+      break;
+    case UCT::Right_Click_Position:
+      right_click(b, c.x, c.y, -1, UT::None, q);
+      break;
+    case UCT::Right_Click_Unit:
+      if (!encodable_id(c.targetIndex)) return {};
+      right_click(b, c.x, c.y, c.targetIndex, tt < 0 ? UT::None : tt, q);
+      break;
+    case UCT::Halt_Construction:
+      b.push_back(0x1a);
+      b.push_back(0);
+      break;
+    case UCT::Cancel_Construction:
+      b.push_back(0x18);
+      break;
+    case UCT::Cancel_Addon:
+      b.push_back(0x34);
+      break;
+    case UCT::Cancel_Train:
+    case UCT::Cancel_Train_Slot:
+      b.push_back(0x20);
+      b.push_back(static_cast<uint8_t>(c.extra));
+      b.push_back(0);
+      break;
+    case UCT::Cancel_Morph:
+      if (is_building_type(ut)) b.push_back(0x18);
+      else b.push_back(0x19);
+      break;
+    case UCT::Cancel_Research:
+      b.push_back(0x31);
+      break;
+    case UCT::Cancel_Upgrade:
+      b.push_back(0x33);
+      break;
+    case UCT::Use_Tech: {
+      switch (c.extra) {
+        case Tech::Stim_Packs:
+          b.push_back(0x36);
+          break;
+        case Tech::Tank_Siege_Mode:
+          // Without isSieged state, prefer Siege; live path may issue Unsiege via
+          // separate UnitCommandTypes::Unsiege. Documented approximation.
+          b.push_back(0x26);
+          b.push_back(0);
+          break;
+        case Tech::Personnel_Cloaking:
+        case Tech::Cloaking_Field:
+          b.push_back(0x21);
+          b.push_back(0);
+          break;
+        case Tech::Burrowing:
+          b.push_back(0x2c);
+          b.push_back(0);
+          break;
+        default:
+          return {};  // needs tech→order table; reject rather than fake success
+      }
+      break;
+    }
+    case UCT::Use_Tech_Position:
+      // Without TechType::getOrder, only Healing (HealMove) is hard-coded;
+      // other position techs must pass order in extra high bits — reject unknown.
+      if (c.extra == Tech::Healing)
+        targeted_order(b, c.x, c.y, -1, 177 /*HealMove*/, false);
+      else
+        return {};
+      break;
+    case UCT::Use_Tech_Unit:
+      // Non-archon tech-on-unit needs tech.getOrder(); reject rather than stub.
+      return {};
+    case UCT::Place_COP:
+      b.push_back(0x0c);
+      b.push_back(static_cast<uint8_t>(Ord::CTFCOP2));
+      put16(b, c.x);
+      put16(b, c.y);
+      put16(b, ut < 0 ? UT::None : ut);
+      break;
+    default:
+      return {};
+  }
+  return b;
+}
+
+struct EncodeResult {
+  int encoded = 0;
+  int rejected = 0;
+  int unsupported = 0;
+};
+
+// Encode a batch. Appends to `out_bytes` as a concatenated legacy stream
+// suitable for translate_commands(). Counts outcomes for logging.
+inline EncodeResult encode_batch(const Cmd* cmds, int count, std::vector<uint8_t>& out_bytes) {
+  EncodeResult r;
+  for (int i = 0; i < count; ++i) {
+    auto bytes = encode_legacy(cmds[i]);
+    if (bytes.empty()) {
+      if (cmds[i].type == UCT::Use_Tech_Unit || cmds[i].type == UCT::Use_Tech_Position
+          || cmds[i].type == UCT::Use_Tech)
+        ++r.unsupported;
+      else
+        ++r.rejected;
+      continue;
+    }
+    out_bytes.insert(out_bytes.end(), bytes.begin(), bytes.end());
+    ++r.encoded;
+  }
+  return r;
+}
+
+}  // namespace jbwapi_cmds

@@ -1,0 +1,179 @@
+// MOCK IPC tests without StarCraft / real Probe. Never claim real-game success.
+#include "jbwapi_server.h"
+#include <BWAPI.h>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+
+namespace {
+int failures = 0;
+void expect(bool ok, const char* name) {
+  if (!ok) {
+    std::printf("FAIL MOCK %s\n", name);
+    ++failures;
+  } else {
+    std::printf("OK MOCK %s\n", name);
+  }
+}
+
+HANDLE open_pipe(DWORD pid) {
+  const std::string name = "\\\\.\\pipe\\bwapi_pipe_" + std::to_string(pid);
+  for (int i = 0; i < 100; ++i) {
+    HANDLE h = CreateFileA(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h != INVALID_HANDLE_VALUE) return h;
+    Sleep(10);
+  }
+  return INVALID_HANDLE_VALUE;
+}
+
+// JBWAPI d6003b0: RandomAccessFile readByte/writeByte => 1 wire byte.
+bool read_u8(HANDLE pipe, unsigned char* out) {
+  DWORD n = 0;
+  return ReadFile(pipe, out, 1, &n, nullptr) && n == 1;
+}
+bool write_u8(HANDLE pipe, unsigned char b) {
+  DWORD n = 0;
+  return WriteFile(pipe, &b, 1, &n, nullptr) && n == 1;
+}
+}  // namespace
+
+int main() {
+  std::printf("MOCK jbwapi_server tests revision=%s pipe_code_bytes=%lu\n",
+      jbwapi_server::revision, static_cast<unsigned long>(jbwapi_server::pipe_code_bytes));
+  expect(jbwapi_server::pipe_code_bytes == 1, "JBWAPI-only wire uses 1-byte codes");
+  expect(sizeof(BWAPI::GameData) == 33017048ull, "ABI sizeof(GameData)==33017048");
+  expect(BWAPI::CLIENT_VERSION == 10003, "CLIENT_VERSION 10003");
+
+  FILE* log = tmpfile();
+  jbwapi_server::Server server;
+  jbwapi_server::Config cfg;
+  cfg.enabled = true;
+  cfg.client_wait_ms = 350;
+  expect(server.start(cfg, log), "server.start");
+  expect(server.running(), "server.running");
+  expect(server.game_data() != nullptr, "GameData mapping live");
+  expect(server.game_table_index() >= 0 && server.game_table_index() < 8, "slot claimed");
+
+  // Discoverability only after ready: game list row shows our PID.
+  HANDLE table = OpenFileMappingA(FILE_MAP_READ, FALSE, "Local\\bwapi_shared_memory_game_list");
+  expect(table != nullptr, "OpenFileMapping game_list");
+  if (table) {
+    auto* view = static_cast<BWAPI::GameTable*>(
+        MapViewOfFile(table, FILE_MAP_READ, 0, 0, sizeof(BWAPI::GameTable)));
+    expect(view != nullptr, "MapView game_list");
+    if (view) {
+      expect(view->gameInstances[server.game_table_index()].serverProcessID == server.server_pid(),
+          "published pid matches");
+      UnmapViewOfFile(view);
+    }
+    CloseHandle(table);
+  }
+
+  // Fake match fields (MOCK — not a real SCR observation).
+  server.game_data()->client_version = BWAPI::CLIENT_VERSION;
+  server.game_data()->isInGame = false;
+  server.game_data()->frameCount = 0;
+  server.game_data()->self = 0;
+
+  HANDLE client = open_pipe(server.server_pid());
+  expect(client != INVALID_HANDLE_VALUE, "client CreateFile pipe");
+
+  // --- MOCK JBWAPI handshake + frame round-trip (1-byte) ---
+  std::atomic<bool> client_acked{false};
+  std::thread handshake([&]() {
+    if (client == INVALID_HANDLE_VALUE) return;
+    unsigned char code = 0;
+    const DWORD t0 = GetTickCount();
+    while (jbwapi_server::elapsed_ms(t0) < 2000) {
+      if (read_u8(client, &code) && code == 2) break;
+      Sleep(1);
+    }
+    // Simulate client writing commands into shared GameData before ACK.
+    if (server.game_data()) {
+      server.game_data()->commandCount = 2;
+      server.game_data()->unitCommandCount = 1;
+    }
+    if (write_u8(client, 1)) client_acked = true;
+  });
+  server.service_menu(log);  // accept + write 2 + wait 1
+  handshake.join();
+  expect(client_acked.load(), "MOCK JBWAPI 1-byte ACK received by server");
+  expect(server.game_data()->commandCount == 0 && server.game_data()->unitCommandCount == 0,
+      "menu path: commands ignored/cleared after ACK (out-of-game never applies)");
+
+  // In-match publish_frame: with handler, apply runs then ingress clears.
+  int apply_state[3] = {0, 0, 0};  // calls, commandCount, unitCommandCount
+  server.set_client_ingress_handler(
+      [](BWAPI::GameData* data, FILE*, void* user) {
+        auto* state = static_cast<int*>(user);
+        state[0] += 1;
+        state[1] = data ? data->commandCount : -1;
+        state[2] = data ? data->unitCommandCount : -1;
+      },
+      apply_state);
+
+  server.game_data()->isInGame = true;
+  server.game_data()->frameCount = 42;
+  server.game_data()->commandCount = 0;
+  std::atomic<bool> match_ok{false};
+  std::thread match_client([&]() {
+    if (client == INVALID_HANDLE_VALUE) return;
+    unsigned char code = 0;
+    if (!read_u8(client, &code) || code != 2) return;
+    if (server.game_data()) {
+      server.game_data()->commandCount = 4;
+      server.game_data()->unitCommandCount = 2;
+      server.game_data()->shapeCount = 1;
+    }
+    if (write_u8(client, 1)) match_ok = true;
+  });
+  const bool published = server.publish_frame(log);
+  match_client.join();
+  expect(published, "MOCK publish_frame success");
+  expect(match_ok.load(), "MOCK client completed 1-byte frame sync");
+  expect(apply_state[0] == 1, "match path invoked ingress handler once");
+  expect(apply_state[1] == 4, "handler saw commandCount before clear");
+  expect(apply_state[2] == 2, "handler saw unitCommandCount before clear");
+  expect(server.game_data()->commandCount == 0, "ingress cleared after ACK+apply");
+  expect(server.game_data()->unitCommandCount == 0, "unit commands cleared after apply");
+  expect(server.game_data()->shapeCount == 0, "shapes cleared after ACK+apply");
+
+  // --- Continuous bad ACKs: must exit within deadline ---
+  std::atomic<bool> stop_bad{false};
+  std::thread bad_client([&]() {
+    if (client == INVALID_HANDLE_VALUE) return;
+    unsigned char code = 0;
+    read_u8(client, &code);  // consume frame-ready 2
+    while (!stop_bad.load()) {
+      write_u8(client, 99);
+      Sleep(1);
+    }
+  });
+  const DWORD t0 = GetTickCount();
+  const bool timed_out_ok = !server.publish_frame(log);
+  const DWORD took = jbwapi_server::elapsed_ms(t0);
+  stop_bad = true;
+  bad_client.join();
+  expect(timed_out_ok, "bad ACK causes publish failure/disconnect");
+  expect(took >= cfg.client_wait_ms && took < cfg.client_wait_ms + 1500,
+      "bad-input wait respects overall deadline");
+  std::printf("OK MOCK bad-input took_ms=%lu wait_ms=%lu\n",
+      static_cast<unsigned long>(took), static_cast<unsigned long>(cfg.client_wait_ms));
+
+  if (client != INVALID_HANDLE_VALUE) CloseHandle(client);
+  server.disconnect_client(log, "mock_done");
+  server.stop();
+  expect(!server.running(), "server.stop");
+  expect(server.game_data() == nullptr, "unmapped after stop");
+
+  // Second start should work (no leaked published row blocking us exclusively).
+  jbwapi_server::Server server2;
+  expect(server2.start(cfg, log), "restart after clean stop");
+  server2.stop();
+
+  if (log) fclose(log);
+  std::printf("MOCK summary failures=%d\n", failures);
+  return failures == 0 ? 0 : 1;
+}
