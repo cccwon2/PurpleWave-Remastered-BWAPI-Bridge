@@ -23,6 +23,22 @@ worker send/control, AIModule load/run, localized UI messaging library.
 
 ## Build
 
+**MSVC Win32 host DLL (recommended on Windows):**
+
+```powershell
+pwsh -NoProfile -File scripts/Build-NativeBridge.ps1
+```
+
+Equivalent manual steps:
+
+```powershell
+cmake -S native -B native/build-win32 -A Win32 -DBUILD_TESTING=ON
+cmake --build native/build-win32 --config Release --parallel
+ctest --test-dir native/build-win32 -C Release --output-on-failure
+```
+
+**Offline contract tests only** (Linux / non-Win32):
+
 ```bash
 cmake -S native -B native/build -DBUILD_TESTING=ON
 cmake --build native/build
@@ -32,6 +48,7 @@ ctest --test-dir native/build --output-on-failure
 - **Offline contract tests** (`region-shim-contract`, layout, snapshot lifetime,
   unit-commands) configure on Linux or Windows.
 - **Host DLL + loader + mock IPC** require MSVC `-A Win32` (same as Pluto).
+  Output: `native/build-win32/Release/pluto-scr.dll`.
 
 ## Config
 
