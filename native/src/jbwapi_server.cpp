@@ -13,6 +13,122 @@ void log_json(FILE* log, const char* stage, const char* detail) {
   std::fprintf(log, "{\"stage\":\"%s\",\"revision\":\"%s\",\"detail\":\"%s\"}\n", stage, revision, detail);
   std::fflush(log);
 }
+
+// Building type ranges mirror jbwapi_unit_commands.h is_building_type (observe-only).
+bool is_building_type_id(int type) {
+  return (type >= 106 && type <= 152) || (type >= 154 && type <= 175) || type == 131;
+}
+
+// Rate-limited endgame observation. Does not mutate GameData or control flow.
+void log_endgame_stall_diag(BWAPI::GameData* data, FILE* log) {
+  if (!log || !data || !data->isInGame) return;
+  // ~4s at 24 fps; also emit once early so analyzers see the stage name.
+  if (data->frameCount > 0 && (data->frameCount % 96) != 0) return;
+
+  int attack_move = 0, attack_unit = 0, move_n = 0, rc_pos = 0, rc_unit = 0;
+  int sentinel_xy = 0;
+  struct CoordHit {
+    int x, y, n;
+  };
+  CoordHit tops[8]{};
+  int top_used = 0;
+  for (int i = 0; i < data->unitCommandCount; ++i) {
+    const auto& c = data->unitCommands[i];
+    // UnitCommandTypes::Enum ids (Attack_Move=0 … Right_Click_Unit=31). Use
+    // plain ints — MSVC rejects `using Alias = …::Enum` because Enum is a
+    // nested namespace, not a type.
+    const int tid = c.type.getID();
+    if (tid == 0) ++attack_move;       // Attack_Move
+    else if (tid == 1) ++attack_unit;  // Attack_Unit
+    else if (tid == 10) ++move_n;      // Move
+    else if (tid == 30) ++rc_pos;      // Right_Click_Position
+    else if (tid == 31) ++rc_unit;     // Right_Click_Unit
+    if (c.x >= 32000 || c.y >= 32000 || c.x < 0 || c.y < 0) ++sentinel_xy;
+    if (tid == 0 || tid == 1 || tid == 10 || tid == 30 || tid == 31) {
+      bool placed = false;
+      for (int t = 0; t < top_used; ++t) {
+        if (tops[t].x == c.x && tops[t].y == c.y) {
+          ++tops[t].n;
+          placed = true;
+          break;
+        }
+      }
+      if (!placed && top_used < 8) {
+        tops[top_used++] = {c.x, c.y, 1};
+      }
+    }
+  }
+
+  int enemy_buildings = 0;
+  int sample_n = 0;
+  char samples[768];
+  samples[0] = '[';
+  samples[1] = 0;
+  size_t sample_len = 1;
+  const int self = data->self;
+  for (int id = 0; id < 10000; ++id) {
+    const auto& u = data->units[id];
+    if (!u.exists) continue;
+    if (u.player == self || u.player == 11 || u.player < 0) continue;
+    if (!is_building_type_id(u.type)) continue;
+    ++enemy_buildings;
+    if (sample_n >= 4) continue;
+    const bool vis = (self >= 0 && self < 8) ? u.isVisible[self] : false;
+    char one[160];
+    const int wrote = std::snprintf(one, sizeof(one),
+        "%s{\"id\":%d,\"type\":%d,\"x\":%d,\"y\":%d,\"hp\":%d,\"exists\":true,\"isVisible\":%s}",
+        sample_n ? "," : "", id, u.type, u.positionX, u.positionY, u.hitPoints,
+        vis ? "true" : "false");
+    if (wrote > 0 && sample_len + static_cast<size_t>(wrote) + 1 < sizeof(samples)) {
+      std::memcpy(samples + sample_len, one, static_cast<size_t>(wrote));
+      sample_len += static_cast<size_t>(wrote);
+      samples[sample_len] = 0;
+      ++sample_n;
+    }
+  }
+  if (sample_len + 1 < sizeof(samples)) {
+    samples[sample_len++] = ']';
+    samples[sample_len] = 0;
+  }
+
+  char repeated[256];
+  repeated[0] = '[';
+  repeated[1] = 0;
+  size_t rep_len = 1;
+  int rep_n = 0;
+  for (int t = 0; t < top_used && rep_n < 4; ++t) {
+    if (tops[t].n < 2) continue;
+    char one[64];
+    const int wrote = std::snprintf(one, sizeof(one), "%s{\"x\":%d,\"y\":%d,\"n\":%d}",
+        rep_n ? "," : "", tops[t].x, tops[t].y, tops[t].n);
+    if (wrote > 0 && rep_len + static_cast<size_t>(wrote) + 1 < sizeof(repeated)) {
+      std::memcpy(repeated + rep_len, one, static_cast<size_t>(wrote));
+      rep_len += static_cast<size_t>(wrote);
+      repeated[rep_len] = 0;
+      ++rep_n;
+    }
+  }
+  if (rep_len + 1 < sizeof(repeated)) {
+    repeated[rep_len++] = ']';
+    repeated[rep_len] = 0;
+  }
+
+  int match_end_events = 0;
+  for (int i = 0; i < data->eventCount; ++i) {
+    if (data->events[i].type == BWAPI::EventType::MatchEnd) ++match_end_events;
+  }
+
+  std::fprintf(log,
+      "{\"stage\":\"jbwapi_endgame_diag\",\"revision\":\"%s\",\"frame\":%d,"
+      "\"attack_move\":%d,\"attack_unit\":%d,\"move\":%d,\"right_click_pos\":%d,"
+      "\"right_click_unit\":%d,\"sentinel_xy\":%d,\"enemy_buildings\":%d,"
+      "\"enemy_building_samples\":%s,\"repeated_target_coords\":%s,"
+      "\"match_end_events\":%d,\"unit_commands\":%d}\n",
+      revision, data->frameCount, attack_move, attack_unit, move_n, rc_pos, rc_unit,
+      sentinel_xy, enemy_buildings, samples, repeated, match_end_events,
+      data->unitCommandCount);
+  std::fflush(log);
+}
 }  // namespace
 
 Server::~Server() { stop(); }
@@ -343,6 +459,9 @@ bool Server::publish_frame(FILE* log) {
     disconnect_client(log, "frame_done_timeout_or_drop");
     return false;
   }
+  // Observe-only: rate-limited endgame stall fields for Analyze-EndgameStall.ps1.
+  // Must not alter ingress, GameData control fields, or apply/clear ordering.
+  log_endgame_stall_diag(data_, log);
   if (ingress_handler_) {
     if (log && (data_->commandCount > 0 || data_->unitCommandCount > 0 || data_->shapeCount > 0)) {
       std::fprintf(log,
