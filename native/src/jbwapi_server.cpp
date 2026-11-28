@@ -34,16 +34,17 @@ void log_endgame_stall_diag(BWAPI::GameData* data, FILE* log) {
   int top_used = 0;
   for (int i = 0; i < data->unitCommandCount; ++i) {
     const auto& c = data->unitCommands[i];
-    using UCTE = BWAPI::UnitCommandTypes::Enum;
+    // UnitCommandTypes::Enum ids (Attack_Move=0 … Right_Click_Unit=31). Use
+    // plain ints — MSVC rejects `using Alias = …::Enum` because Enum is a
+    // nested namespace, not a type.
     const int tid = c.type.getID();
-    if (tid == UCTE::Attack_Move) ++attack_move;
-    else if (tid == UCTE::Attack_Unit) ++attack_unit;
-    else if (tid == UCTE::Move) ++move_n;
-    else if (tid == UCTE::Right_Click_Position) ++rc_pos;
-    else if (tid == UCTE::Right_Click_Unit) ++rc_unit;
+    if (tid == 0) ++attack_move;       // Attack_Move
+    else if (tid == 1) ++attack_unit;  // Attack_Unit
+    else if (tid == 10) ++move_n;      // Move
+    else if (tid == 30) ++rc_pos;      // Right_Click_Position
+    else if (tid == 31) ++rc_unit;     // Right_Click_Unit
     if (c.x >= 32000 || c.y >= 32000 || c.x < 0 || c.y < 0) ++sentinel_xy;
-    if (tid == UCTE::Attack_Move || tid == UCTE::Attack_Unit || tid == UCTE::Move
-        || tid == UCTE::Right_Click_Position || tid == UCTE::Right_Click_Unit) {
+    if (tid == 0 || tid == 1 || tid == 10 || tid == 30 || tid == 31) {
       bool placed = false;
       for (int t = 0; t < top_used; ++t) {
         if (tops[t].x == c.x && tops[t].y == c.y) {
