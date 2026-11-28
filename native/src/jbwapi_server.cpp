@@ -1,0 +1,402 @@
+#include "jbwapi_server.h"
+#include <BWAPI.h>
+#include <cstdio>
+#include <cstring>
+#include <sstream>
+
+namespace jbwapi_server {
+namespace {
+const BWAPI::GameInstance kEmptyInstance(0, false, 0);
+
+void log_json(FILE* log, const char* stage, const char* detail) {
+  if (!log) return;
+  std::fprintf(log, "{\"stage\":\"%s\",\"revision\":\"%s\",\"detail\":\"%s\"}\n", stage, revision, detail);
+  std::fflush(log);
+}
+}  // namespace
+
+Server::~Server() { stop(); }
+
+bool Server::process_alive(DWORD pid) {
+  if (pid == 0) return false;
+  HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!proc) return false;
+  DWORD code = 0;
+  const bool alive = GetExitCodeProcess(proc, &code) && code == STILL_ACTIVE;
+  CloseHandle(proc);
+  return alive;
+}
+
+int Server::find_table_slot(FILE* log) {
+  if (!game_table_) return -1;
+  // 1) Reclaim our own PID row if present.
+  for (int i = 0; i < BWAPI::GameTable::MAX_GAME_INSTANCES; ++i) {
+    if (game_table_->gameInstances[i].serverProcessID == server_pid_) return i;
+  }
+  // 2) Empty slot.
+  for (int i = 0; i < BWAPI::GameTable::MAX_GAME_INSTANCES; ++i) {
+    if (game_table_->gameInstances[i].serverProcessID == 0) return i;
+  }
+  // 3) Stale slot: PID no longer alive. Never overwrite a live foreign server.
+  for (int i = 0; i < BWAPI::GameTable::MAX_GAME_INSTANCES; ++i) {
+    const DWORD other = game_table_->gameInstances[i].serverProcessID;
+    if (other != 0 && other != server_pid_ && !process_alive(other)) {
+      if (log) {
+        std::fprintf(log,
+            "{\"stage\":\"jbwapi_server_reclaim_stale_slot\",\"revision\":\"%s\",\"index\":%d,\"stale_pid\":%lu}\n",
+            revision, i, static_cast<unsigned long>(other));
+        std::fflush(log);
+      }
+      return i;
+    }
+  }
+  return -1;
+}
+
+bool Server::start(const Config& config, FILE* log) {
+  stop();
+  config_ = config;
+  if (!config_.enabled) return true;
+  if (config_.client_wait_ms < 100) config_.client_wait_ms = 100;
+  if (config_.client_wait_ms > 60000) config_.client_wait_ms = 60000;
+
+  server_pid_ = GetCurrentProcessId();
+  game_table_index_ = -1;
+  connected_ = false;
+  table_slot_published_ = false;
+
+  game_table_mapping_ = CreateFileMappingA(
+      INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(BWAPI::GameTable),
+      "Local\\bwapi_shared_memory_game_list");
+  const DWORD table_err = GetLastError();
+  if (!game_table_mapping_) {
+    log_json(log, "jbwapi_server_start_failed", "game_table_mapping");
+    stop();
+    return false;
+  }
+  game_table_ = static_cast<BWAPI::GameTable*>(
+      MapViewOfFile(game_table_mapping_, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, sizeof(BWAPI::GameTable)));
+  if (!game_table_) {
+    log_json(log, "jbwapi_server_start_failed", "game_table_view");
+    stop();
+    return false;
+  }
+  if (table_err != ERROR_ALREADY_EXISTS) {
+    for (int i = 0; i < BWAPI::GameTable::MAX_GAME_INSTANCES; ++i)
+      game_table_->gameInstances[i] = kEmptyInstance;
+  }
+
+  // Reserve a slot index without publishing yet (no discoverable row until
+  // mapping + pipe succeed).
+  game_table_index_ = find_table_slot(log);
+  if (game_table_index_ < 0) {
+    log_json(log, "jbwapi_server_start_failed", "game_table_full_no_slot");
+    stop();
+    return false;
+  }
+
+  std::ostringstream share;
+  share << "Local\\bwapi_shared_memory_" << server_pid_;
+  game_data_mapping_ = CreateFileMappingA(
+      INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(BWAPI::GameData), share.str().c_str());
+  if (!game_data_mapping_) {
+    log_json(log, "jbwapi_server_start_failed", "game_data_mapping");
+    stop();
+    return false;
+  }
+  data_ = static_cast<BWAPI::GameData*>(
+      MapViewOfFile(game_data_mapping_, FILE_MAP_WRITE | FILE_MAP_READ, 0, 0, sizeof(BWAPI::GameData)));
+  if (!data_) {
+    log_json(log, "jbwapi_server_start_failed", "game_data_view");
+    stop();
+    return false;
+  }
+  std::memset(data_, 0, sizeof(BWAPI::GameData));
+  data_->client_version = BWAPI::CLIENT_VERSION;
+  data_->revision = 0;
+  data_->isDebug = false;
+  data_->instanceID = static_cast<int>(server_pid_ & 0x7fffffff);
+  data_->hasGUI = true;
+  data_->hasLatCom = false;
+
+  std::ostringstream pipe_name;
+  pipe_name << "\\\\.\\pipe\\bwapi_pipe_" << server_pid_;
+  pipe_ = CreateNamedPipeA(
+      pipe_name.str().c_str(), PIPE_ACCESS_DUPLEX,
+      PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT, PIPE_UNLIMITED_INSTANCES,
+      4096, 4096, 3000, nullptr);
+  if (!pipe_ || pipe_ == INVALID_HANDLE_VALUE) {
+    log_json(log, "jbwapi_server_start_failed", "named_pipe");
+    stop();
+    return false;
+  }
+
+  // Publish discoverability only after mapping + pipe are ready.
+  game_table_->gameInstances[game_table_index_].serverProcessID = server_pid_;
+  game_table_->gameInstances[game_table_index_].isConnected = false;
+  game_table_->gameInstances[game_table_index_].lastKeepAliveTime = GetTickCount();
+  table_slot_published_ = true;
+
+  running_ = true;
+  if (log) {
+    std::fprintf(log,
+        "{\"stage\":\"jbwapi_server_started\",\"revision\":\"%s\",\"pid\":%lu,\"game_table_index\":%d,"
+        "\"client_wait_ms\":%lu,\"client_version\":%d,\"game_data_bytes\":%zu,\"pipe_code_bytes\":%lu,"
+        "\"game_list\":\"Local\\\\bwapi_shared_memory_game_list\","
+        "\"game_mapping\":\"Local\\\\bwapi_shared_memory_%lu\","
+        "\"pipe\":\"\\\\\\\\.\\\\pipe\\\\bwapi_pipe_%lu\"}\n",
+        revision, static_cast<unsigned long>(server_pid_), game_table_index_,
+        static_cast<unsigned long>(config_.client_wait_ms), BWAPI::CLIENT_VERSION,
+        sizeof(BWAPI::GameData), static_cast<unsigned long>(pipe_code_bytes),
+        static_cast<unsigned long>(server_pid_), static_cast<unsigned long>(server_pid_));
+    std::fflush(log);
+  }
+  return true;
+}
+
+void Server::clear_game_table_row() {
+  if (!table_slot_published_) return;
+  if (game_table_ && game_table_index_ >= 0 && game_table_index_ < BWAPI::GameTable::MAX_GAME_INSTANCES) {
+    if (game_table_->gameInstances[game_table_index_].serverProcessID == server_pid_)
+      game_table_->gameInstances[game_table_index_] = kEmptyInstance;
+  }
+  table_slot_published_ = false;
+}
+
+void Server::stop() {
+  if (connected_) disconnect_client(nullptr, "server_stop");
+  if (pipe_ && pipe_ != INVALID_HANDLE_VALUE) {
+    DisconnectNamedPipe(pipe_);
+    CloseHandle(pipe_);
+    pipe_ = INVALID_HANDLE_VALUE;
+  }
+  clear_game_table_row();
+  if (data_) {
+    if (game_data_mapping_) UnmapViewOfFile(data_);
+    data_ = nullptr;
+  }
+  if (game_data_mapping_) {
+    CloseHandle(game_data_mapping_);
+    game_data_mapping_ = nullptr;
+  }
+  if (game_table_) {
+    UnmapViewOfFile(game_table_);
+    game_table_ = nullptr;
+  }
+  if (game_table_mapping_) {
+    CloseHandle(game_table_mapping_);
+    game_table_mapping_ = nullptr;
+  }
+  running_ = false;
+  connected_ = false;
+  game_table_index_ = -1;
+  server_pid_ = 0;
+}
+
+void Server::update_keepalive() {
+  if (!table_slot_published_ || !game_table_ || game_table_index_ < 0) return;
+  game_table_->gameInstances[game_table_index_].lastKeepAliveTime = GetTickCount();
+  game_table_->gameInstances[game_table_index_].isConnected = connected_;
+  game_table_->gameInstances[game_table_index_].serverProcessID = server_pid_;
+}
+
+void Server::set_pipe_wait(bool wait) {
+  if (!pipe_ || pipe_ == INVALID_HANDLE_VALUE) return;
+  DWORD mode = PIPE_READMODE_MESSAGE | (wait ? PIPE_WAIT : PIPE_NOWAIT);
+  SetNamedPipeHandleState(pipe_, &mode, nullptr, nullptr);
+}
+
+void Server::check_for_connections(FILE* log) {
+  if (connected_ || !running_ || !pipe_ || pipe_ == INVALID_HANDLE_VALUE) return;
+  BOOL success = ConnectNamedPipe(pipe_, nullptr);
+  const DWORD err = GetLastError();
+  if (!success && err != ERROR_PIPE_CONNECTED) return;
+  connected_ = true;
+  // Keep PIPE_NOWAIT so read_frame_code can enforce client_wait_ms.
+  set_pipe_wait(false);
+  update_keepalive();
+  if (log) {
+    std::fprintf(log,
+        "{\"stage\":\"jbwapi_client_connected\",\"revision\":\"%s\",\"pid\":%lu,\"game_table_index\":%d}\n",
+        revision, static_cast<unsigned long>(server_pid_), game_table_index_);
+    std::fflush(log);
+  }
+}
+
+void Server::disconnect_client(FILE* log, const char* reason) {
+  if (!connected_ && (!pipe_ || pipe_ == INVALID_HANDLE_VALUE)) {
+    update_keepalive();
+    return;
+  }
+  if (pipe_ && pipe_ != INVALID_HANDLE_VALUE) {
+    DisconnectNamedPipe(pipe_);
+    set_pipe_wait(false);
+  }
+  connected_ = false;
+  update_keepalive();
+  if (log) {
+    std::fprintf(log,
+        "{\"stage\":\"jbwapi_client_disconnected\",\"revision\":\"%s\",\"reason\":\"%s\",\"pid\":%lu}\n",
+        revision, reason ? reason : "unspecified", static_cast<unsigned long>(server_pid_));
+    std::fflush(log);
+  }
+}
+
+void Server::set_client_ingress_handler(ClientIngressHandler handler, void* user) {
+  ingress_handler_ = handler;
+  ingress_user_ = user;
+}
+
+void Server::service_menu(FILE* log) {
+  if (!running_) return;
+  update_keepalive();
+  if (!connected_) check_for_connections(log);
+  if (!connected_ || !data_) return;
+  if (data_->isInGame) return;
+  if (!write_frame_code(2)) {
+    disconnect_client(log, "menu_frame_ready_write_failed");
+    return;
+  }
+  if (!read_frame_code(1, config_.client_wait_ms, log, "menu_frame_done")) {
+    disconnect_client(log, "menu_frame_done_timeout_or_drop");
+    return;
+  }
+  // Out of match: never execute client commands (exclusive match-only apply).
+  log_ignored_client_commands(log, data_->frameCount);
+  clear_client_ingress();
+}
+
+bool Server::write_frame_code(int code) {
+  if (!pipe_ || pipe_ == INVALID_HANDLE_VALUE) return false;
+  const unsigned char byte = static_cast<unsigned char>(code);
+  DWORD written = 0;
+  return WriteFile(pipe_, &byte, pipe_code_bytes, &written, nullptr) && written == pipe_code_bytes;
+}
+
+bool Server::read_frame_code(int expected, DWORD timeout_ms, FILE* log, const char* stage) {
+  if (!pipe_ || pipe_ == INVALID_HANDLE_VALUE) return false;
+  const DWORD start = GetTickCount();
+  const unsigned char want = static_cast<unsigned char>(expected);
+  for (;;) {
+    // Every retry path checks the overall deadline (wraparound-safe).
+    if (elapsed_ms(start) >= timeout_ms) {
+      if (log) {
+        std::fprintf(log,
+            "{\"stage\":\"jbwapi_client_wait_timeout\",\"revision\":\"%s\",\"wait_stage\":\"%s\","
+            "\"timeout_ms\":%lu,\"expected\":%d,\"pipe_code_bytes\":%lu}\n",
+            revision, stage ? stage : "unknown", static_cast<unsigned long>(timeout_ms), expected,
+            static_cast<unsigned long>(pipe_code_bytes));
+        std::fflush(log);
+      }
+      return false;
+    }
+
+    unsigned char byte = 0;
+    DWORD read = 0;
+    const BOOL ok = ReadFile(pipe_, &byte, pipe_code_bytes, &read, nullptr);
+    if (ok && read == pipe_code_bytes && byte == want) return true;
+    if (ok && read == pipe_code_bytes && byte != want) {
+      Sleep(1);
+      continue;
+    }
+
+    const DWORD err = GetLastError();
+    if (!ok && (err == ERROR_NO_DATA || err == ERROR_PIPE_LISTENING || err == ERROR_IO_PENDING)) {
+      Sleep(1);
+      continue;
+    }
+    if (!ok && err == ERROR_MORE_DATA) {
+      // Drain remainder of an unexpected longer message without hanging.
+      unsigned char drain = 0;
+      DWORD drained = 0;
+      while (ReadFile(pipe_, &drain, 1, &drained, nullptr) && drained == 1) {
+        if (elapsed_ms(start) >= timeout_ms) break;
+      }
+      continue;
+    }
+    if (log) {
+      std::fprintf(log,
+          "{\"stage\":\"jbwapi_client_read_failed\",\"revision\":\"%s\",\"wait_stage\":\"%s\","
+          "\"winerr\":%lu,\"bytes_read\":%lu}\n",
+          revision, stage ? stage : "unknown", static_cast<unsigned long>(err),
+          static_cast<unsigned long>(read));
+      std::fflush(log);
+    }
+    return false;
+  }
+}
+
+bool Server::publish_frame(FILE* log) {
+  if (!running_ || !data_) return false;
+  update_keepalive();
+  if (!connected_) {
+    check_for_connections(log);
+    return true;
+  }
+  // Signal frame ready, then wait for client ACK. Only after ACK are client
+  // ingress writes complete — apply (if handler) then clear.
+  if (!write_frame_code(2)) {
+    disconnect_client(log, "frame_ready_write_failed");
+    return false;
+  }
+  if (!read_frame_code(1, config_.client_wait_ms, log, "frame_done")) {
+    disconnect_client(log, "frame_done_timeout_or_drop");
+    return false;
+  }
+  if (ingress_handler_) {
+    if (log && (data_->commandCount > 0 || data_->unitCommandCount > 0 || data_->shapeCount > 0)) {
+      std::fprintf(log,
+          "{\"stage\":\"jbwapi_client_commands_apply\",\"revision\":\"%s\",\"frame\":%d,"
+          "\"commands\":%d,\"unit_commands\":%d,\"shapes\":%d,\"policy\":\"apply_then_clear\"}\n",
+          revision, data_->frameCount, data_->commandCount, data_->unitCommandCount, data_->shapeCount);
+      std::fflush(log);
+    }
+    ingress_handler_(data_, log, ingress_user_);
+  } else {
+    log_ignored_client_commands(log, data_->frameCount);
+  }
+  clear_client_ingress();
+  return true;
+}
+
+void Server::note_match_end(bool winner, FILE* log) {
+  if (!data_) return;
+  // JBWAPI BWClient only runs onFrame while liveGameData.isInGame() is true
+  // *before* the next sendFrameReceiveFrame. MatchEnd must therefore ride an
+  // in-game frame so EventHandler can call onEnd; then publish an out-of-game
+  // follow-up so the client leaves the match loop. Setting isInGame=false on
+  // the MatchEnd frame itself skips onFrame and never emits MATCH_ENDED.
+  data_->eventCount = 0;
+  if (data_->eventCount < BWAPI::GameData::MAX_EVENTS) {
+    auto& e = data_->events[data_->eventCount++];
+    e.type = BWAPI::EventType::MatchEnd;
+    e.v1 = winner ? 1 : 0;
+    e.v2 = 0;
+  }
+  data_->isInGame = true;
+  if (connected_ && !publish_frame(log)) return;
+  data_->isInGame = false;
+  data_->eventCount = 0;
+  if (connected_) publish_frame(log);
+}
+
+void Server::clear_client_ingress() {
+  if (!data_) return;
+  data_->commandCount = 0;
+  data_->unitCommandCount = 0;
+  data_->shapeCount = 0;
+  data_->stringCount = 0;
+}
+
+void Server::log_ignored_client_commands(FILE* log, int frame) {
+  if (!log || !data_) return;
+  if (data_->commandCount > 0 || data_->unitCommandCount > 0 || data_->shapeCount > 0) {
+    std::fprintf(log,
+        "{\"stage\":\"jbwapi_client_commands_ignored\",\"revision\":\"%s\",\"frame\":%d,"
+        "\"commands\":%d,\"unit_commands\":%d,\"shapes\":%d,\"policy\":\"no_handler_ignore\"}\n",
+        revision, frame, data_->commandCount, data_->unitCommandCount, data_->shapeCount);
+    std::fflush(log);
+  }
+}
+
+}  // namespace jbwapi_server
