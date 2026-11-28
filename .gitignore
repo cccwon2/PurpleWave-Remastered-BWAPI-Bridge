@@ -10,3 +10,4 @@ logs/
 .DS_Store
 out/
 native/build/
+native/build-win32/

@@ -1,0 +1,82 @@
+# MSVC Win32 (x86) build + ctest for native/ JBWAPI bridge DLL.
+# No live SCR / Remaster injection. Does not touch Java probe / pom.xml.
+name: windows-native-bridge
+
+on:
+  push:
+    paths:
+      - "native/**"
+      - "scripts/Build-NativeBridge.ps1"
+      - ".github/workflows/windows-native-bridge.yml"
+  pull_request:
+    paths:
+      - "native/**"
+      - "scripts/Build-NativeBridge.ps1"
+      - ".github/workflows/windows-native-bridge.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  msvc-win32:
+    name: MSVC Win32 bridge + ctest
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        shell: pwsh
+        run: |
+          Write-Host "PSVersion=$($PSVersionTable.PSVersion)"
+          if ($PSVersionTable.PSVersion.Major -lt 7) {
+            throw "PowerShell 7+ required"
+          }
+          cmake --version
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -latest -products '*' `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+
+      - name: Configure and build (MSVC -A Win32)
+        shell: pwsh
+        run: |
+          cmake -S native -B native/build-win32 -A Win32 -DBUILD_TESTING=ON
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          cmake --build native/build-win32 --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
+
+      - name: ctest Release
+        shell: pwsh
+        run: |
+          ctest --test-dir native/build-win32 -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "ctest failed" }
+
+      - name: Verify pluto-scr.dll is Win32 + print SHA-256
+        shell: pwsh
+        run: |
+          $dll = "native/build-win32/Release/pluto-scr.dll"
+          if (-not (Test-Path -LiteralPath $dll)) { throw "missing $dll" }
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $dll))
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          if ($machine -ne 0x14C) {
+            throw "Expected PE machine 0x14C (i386), got 0x$($machine.ToString('X'))"
+          }
+          $sha = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          $item = Get-Item -LiteralPath $dll
+          Write-Host "DLL path : $($item.FullName)"
+          Write-Host "DLL size : $($item.Length) bytes"
+          Write-Host "DLL SHA256: $sha"
+          Write-Host "DLL arch : Win32 (PE machine 0x14C)"
+
+      - name: Upload pluto-scr.dll artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pluto-scr-win32
+          path: |
+            native/build-win32/Release/pluto-scr.dll
+            native/build-win32/Release/scr-loader.exe
+          if-no-files-found: error
