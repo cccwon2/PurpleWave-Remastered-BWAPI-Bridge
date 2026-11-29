@@ -26,21 +26,30 @@ size_t legacy_command_size(const uint8_t* p,size_t available) {
   if(size>available)throw std::runtime_error("Truncated legacy command");
   return size;
 }
-std::vector<Packet> translate_commands(const uint8_t* bytes,size_t length,const std::function<uint32_t(uint16_t)>& unit) {
+std::vector<Packet> translate_commands(const uint8_t* bytes,size_t length,const std::function<uint32_t(uint16_t)>& unit,
+                                       int* skipped_expired) {
   std::vector<Packet> output;
+  if (skipped_expired) *skipped_expired = 0;
   auto convert=[&](uint16_t id){if(!id)return 0u;auto result=unit(id);if(!result)throw std::runtime_error("Command references an expired unit handle");return result;};
   for(size_t offset=0;offset<length;) {
     auto p=bytes+offset;auto id=p[0];auto size=legacy_command_size(p,length-offset);
-    Packet result;
-    if(id>=9 && id<=11) {
-      result={static_cast<uint8_t>(0x63+id-9),p[1]};
-      for(unsigned i=0;i<p[1];++i){auto old=word(p+2+i*2);if(!old)throw std::runtime_error("Null selection handle");dword(result,convert(old));}
-    }else if(id==0x14 || id==0x15) {
-      result={static_cast<uint8_t>(id==0x14?0x60:0x61)};
-      result.insert(result.end(),p+1,p+5);dword(result,convert(word(p+5)));result.insert(result.end(),p+7,p+size);
-    }else if(id==0x29){result={0x62};dword(result,convert(word(p+1)));}
-    else result.assign(p,p+size);
-    output.push_back(std::move(result));offset+=size;
+    try {
+      Packet result;
+      if(id>=9 && id<=11) {
+        result={static_cast<uint8_t>(0x63+id-9),p[1]};
+        for(unsigned i=0;i<p[1];++i){auto old=word(p+2+i*2);if(!old)throw std::runtime_error("Null selection handle");dword(result,convert(old));}
+      }else if(id==0x14 || id==0x15) {
+        result={static_cast<uint8_t>(id==0x14?0x60:0x61)};
+        result.insert(result.end(),p+1,p+5);dword(result,convert(word(p+5)));result.insert(result.end(),p+7,p+size);
+      }else if(id==0x29){result={0x62};dword(result,convert(word(p+1)));}
+      else result.assign(p,p+size);
+      output.push_back(std::move(result));
+    } catch (const std::runtime_error&) {
+      // One expired/null handle must not drop the rest of the frame's commands
+      // (Attack_Unit on a briefly unresolved Refinery used to abort the batch).
+      if (skipped_expired) ++*skipped_expired;
+    }
+    offset+=size;
   }
   return output;
 }

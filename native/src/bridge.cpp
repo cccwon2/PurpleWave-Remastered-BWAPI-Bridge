@@ -267,8 +267,10 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
   unsigned translate_rejects = 0;
   if (!legacy.empty()) {
     try {
+      int skipped_expired = 0;
       auto packets = translate_commands(legacy.data(), legacy.size(),
-          [&](uint16_t id) { return snapshot->unit_handle(int(id) - 1); });
+          [&](uint16_t id) { return snapshot->unit_handle(int(id) - 1); }, &skipped_expired);
+      translate_rejects = static_cast<unsigned>(skipped_expired);
       const auto send = reinterpret_cast<void(__cdecl*)(const uint8_t*, size_t)>(scr::send_command());
       for (const auto& packet : packets) {
         send(packet.data(), packet.size());
@@ -281,6 +283,11 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
         std::fprintf(log, "\",\"submitted\":true}\n");
       }
       submitted_packets += submitted;
+      if (log && skipped_expired > 0)
+        std::fprintf(log,
+            "{\"stage\":\"jbwapi_command_translate_skipped\",\"frame\":%d,\"skipped_expired\":%d,"
+            "\"packets_kept\":%u}\n",
+            d->frameCount, skipped_expired, submitted);
     } catch (const std::exception& e) {
       ++translate_rejects;
       if (log)

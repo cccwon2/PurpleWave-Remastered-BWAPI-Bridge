@@ -11,10 +11,10 @@
 
 namespace jbwapi_server {
 
-// v2_rc4_cmd_dedup_batch: frame dedup of identical unit actions + Select≤12
-// batching for Move/AttackMove/AttackUnit/RightClick (native encode path).
-// Rematch pipe reconnect (rc4) retained; Probe Java untouched.
-inline constexpr const char* revision = "jbwapi_server_v2_rc4_cmd_dedup_batch";
+// v2_rc5_refinery_attack: clear sticky Invincible on gas buildings; Attack_Unit
+// on Refinery/Extractor/Assimilator → RightClick; per-command translate skip.
+// Dedup/batch (rc4) + rematch pipe retained; Probe Java untouched.
+inline constexpr const char* revision = "jbwapi_server_v2_rc5_refinery_attack";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,

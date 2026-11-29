@@ -491,6 +491,72 @@ int main() {
         "two units same RC batched with deduper");
   }
 
+  // Attack_Unit on Terran_Refinery → 0x14 RightClick with target type 110
+  // (not 0x15+Attack1). Live endgame: armies circled Refinery without killing.
+  {
+    expect(is_refinery_type(UT::Terran_Refinery), "refinery type 110");
+    expect(is_refinery_type(UT::Zerg_Extractor), "extractor type 149");
+    expect(is_refinery_type(UT::Protoss_Assimilator), "assimilator type 157");
+    expect(!is_refinery_type(111), "barracks not refinery");
+
+    Cmd c;
+    c.type = UCT::Attack_Unit;
+    c.unitIndex = 2;
+    c.targetIndex = 9;
+    c.x = 1200;
+    c.y = 1400;
+    c.unitType = UT::Terran_Marine;
+    c.targetType = UT::Terran_Refinery;
+    auto b = encode_legacy(c);
+    expect(b.size() == 4 + 10, "refinery attack → select+0x14 size");
+    expect(b[4] == 0x14, "refinery attack encodes RightClick not Attack1");
+    expect(b[5] == static_cast<uint8_t>(1200 & 0xff) && b[6] == static_cast<uint8_t>(1200 >> 8),
+        "refinery attack x");
+    expect(b[9] == 10 && b[10] == 0, "refinery attack target id+1");
+    expect(b[11] == static_cast<uint8_t>(UT::Terran_Refinery) && b[12] == 0,
+        "refinery attack target type 110");
+  }
+
+  // Non-refinery Attack_Unit still uses 0x15+Attack1.
+  {
+    Cmd c;
+    c.type = UCT::Attack_Unit;
+    c.unitIndex = 1;
+    c.targetIndex = 4;
+    c.x = 10;
+    c.y = 20;
+    c.unitType = UT::Terran_Marine;
+    c.targetType = 111;  // Barracks
+    auto b = encode_legacy(c);
+    expect(b[4] == 0x15 && b[4 + 9] == static_cast<uint8_t>(Ord::Attack1),
+        "barracks attack stays Attack1");
+  }
+
+  // Extractor / Assimilator same RightClick path.
+  {
+    Cmd z;
+    z.type = UCT::Attack_Unit;
+    z.unitIndex = 0;
+    z.targetIndex = 3;
+    z.x = 1;
+    z.y = 2;
+    z.targetType = UT::Zerg_Extractor;
+    auto zb = encode_legacy(z);
+    expect(zb[4] == 0x14 && zb[11] == static_cast<uint8_t>(UT::Zerg_Extractor),
+        "extractor attack RightClick");
+
+    Cmd p;
+    p.type = UCT::Attack_Unit;
+    p.unitIndex = 0;
+    p.targetIndex = 3;
+    p.x = 1;
+    p.y = 2;
+    p.targetType = UT::Protoss_Assimilator;
+    auto pb = encode_legacy(p);
+    expect(pb[4] == 0x14 && pb[11] == static_cast<uint8_t>(UT::Protoss_Assimilator),
+        "assimilator attack RightClick");
+  }
+
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

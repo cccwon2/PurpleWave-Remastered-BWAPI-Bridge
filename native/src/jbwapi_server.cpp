@@ -61,7 +61,7 @@ void log_endgame_stall_diag(BWAPI::GameData* data, FILE* log) {
 
   int enemy_buildings = 0;
   int sample_n = 0;
-  char samples[768];
+  char samples[1024];
   samples[0] = '[';
   samples[1] = 0;
   size_t sample_len = 1;
@@ -74,11 +74,13 @@ void log_endgame_stall_diag(BWAPI::GameData* data, FILE* log) {
     ++enemy_buildings;
     if (sample_n >= 4) continue;
     const bool vis = (self >= 0 && self < 8) ? u.isVisible[self] : false;
-    char one[160];
+    char one[220];
     const int wrote = std::snprintf(one, sizeof(one),
-        "%s{\"id\":%d,\"type\":%d,\"x\":%d,\"y\":%d,\"hp\":%d,\"exists\":true,\"isVisible\":%s}",
-        sample_n ? "," : "", id, u.type, u.positionX, u.positionY, u.hitPoints,
-        vis ? "true" : "false");
+        "%s{\"id\":%d,\"type\":%d,\"player\":%d,\"x\":%d,\"y\":%d,\"hp\":%d,"
+        "\"exists\":true,\"isVisible\":%s,\"isCompleted\":%s,\"isInvincible\":%s}",
+        sample_n ? "," : "", id, u.type, u.player, u.positionX, u.positionY, u.hitPoints,
+        vis ? "true" : "false", u.isCompleted ? "true" : "false",
+        u.isInvincible ? "true" : "false");
     if (wrote > 0 && sample_len + static_cast<size_t>(wrote) + 1 < sizeof(samples)) {
       std::memcpy(samples + sample_len, one, static_cast<size_t>(wrote));
       sample_len += static_cast<size_t>(wrote);

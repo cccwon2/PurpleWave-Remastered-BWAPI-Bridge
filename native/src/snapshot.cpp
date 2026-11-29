@@ -36,7 +36,13 @@ uint32_t Snapshot::raw_unit(int id) const {
   return id >= 0 && size_t(id)<entries.size() && entries[id].seen ? entries[id].pointer : 0;
 }
 uint32_t Snapshot::unit_handle(int id) const {
-  uint32_t p=raw_unit(id); if (!p) return 0;
+  // Command translation must resolve targets even when the unit was not re-seen
+  // this frame (brief fog / list skip). raw_unit() requires seen=true and would
+  // make Attack_Unit throw "expired unit handle", aborting the whole batch —
+  // endgame stall when the last Refinery flickers out of the visible list.
+  if (id < 0 || size_t(id) >= entries.size()) return 0;
+  uint32_t p = entries[id].pointer;
+  if (!p) return 0;
   auto start=scr::units(); auto length=read<uint32_t>(scr::addr(0x10436f4));
   const auto end=start+length*U::size;
   if (p<start || p>=end || (p-start)%U::size) return 0;
@@ -283,7 +289,13 @@ void Snapshot::update_unit(int id) {
   d.powerUp=type.isWorker()?relation(192):-1; d.rallyUnit=-1;
   d.isAccelerating=(byte(32)&2)!=0; d.isBraking=(byte(32)&4)!=0; d.isMoving=(byte(32)&3)!=0 || d.order==BWAPI::Orders::Move;
   d.isLifted=(flags&4)!=0 && type.isBuilding(); d.isInterruptible=(flags&0x1000)==0;
-  d.isInvincible=(flags&0x4000000)!=0; d.isHallucination=(flags&0x40000000)!=0;
+  // StatusFlags::Invincible (0x04000000). Refineries/Extractors/Assimilators are
+  // attackable UnitTypes, but SCR may leave the geyser's Invincible bit set after
+  // morph — JBWAPI canAttackUnit then returns Unable_To_Hit and PurpleWave only
+  // Move/Attack_Moves nearby (live: last Terran_Refinery circle stall).
+  d.isInvincible=type.isRefinery() ? false
+      : (type.isInvincible() || (flags&0x4000000)!=0);
+  d.isHallucination=(flags&0x40000000)!=0;
   d.isPowered=!(type.getRace()==BWAPI::Races::Protoss && type.isBuilding() && (flags&0x400));
   d.isUnderStorm=byte(U::is_under_storm)!=0; d.isParasited=byte(U::parasited_by_players)!=0;
   d.isBlind=byte(U::is_blind)!=0; d.isGathering=type.isWorker() && (flags&0x800000)!=0;
