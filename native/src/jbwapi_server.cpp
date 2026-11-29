@@ -259,13 +259,15 @@ bool Server::start(const Config& config, FILE* log) {
   if (log) {
     std::fprintf(log,
         "{\"stage\":\"jbwapi_server_started\",\"revision\":\"%s\",\"pid\":%lu,\"game_table_index\":%d,"
-        "\"client_wait_ms\":%lu,\"client_version\":%d,\"game_data_bytes\":%zu,\"pipe_code_bytes\":%lu,"
+        "\"client_wait_ms\":%lu,\"client_version\":%d,\"game_data_bytes\":%zu,"
+        "\"pipe_code_bytes_default\":%lu,\"pipe_code_bytes_cpp\":%lu,"
         "\"game_list\":\"Local\\\\bwapi_shared_memory_game_list\","
         "\"game_mapping\":\"Local\\\\bwapi_shared_memory_%lu\","
         "\"pipe\":\"\\\\\\\\.\\\\pipe\\\\bwapi_pipe_%lu\"}\n",
         revision, static_cast<unsigned long>(server_pid_), game_table_index_,
         static_cast<unsigned long>(config_.client_wait_ms), BWAPI::CLIENT_VERSION,
-        sizeof(BWAPI::GameData), static_cast<unsigned long>(pipe_code_bytes),
+        sizeof(BWAPI::GameData), static_cast<unsigned long>(default_pipe_code_bytes),
+        static_cast<unsigned long>(cpp_pipe_code_bytes),
         static_cast<unsigned long>(server_pid_), static_cast<unsigned long>(server_pid_));
     std::fflush(log);
   }
@@ -307,6 +309,9 @@ void Server::stop() {
   }
   running_ = false;
   connected_ = false;
+  first_frame_done_pending_ = false;
+  pipe_code_bytes_ = default_pipe_code_bytes;
+  pipe_code_detected_ = false;
   game_table_index_ = -1;
   server_pid_ = 0;
 }
@@ -353,15 +358,19 @@ void Server::check_for_connections(FILE* log) {
 
   connected_ = true;
   first_frame_done_pending_ = true;
+  // New client: start with JBWAPI-safe 1-byte writes until first ACK size locks.
+  pipe_code_bytes_ = default_pipe_code_bytes;
+  pipe_code_detected_ = false;
   // Keep PIPE_NOWAIT so read_frame_code can enforce client_wait_ms.
   set_pipe_wait(false);
   update_keepalive();
   if (log) {
     std::fprintf(log,
         "{\"stage\":\"jbwapi_client_connected\",\"revision\":\"%s\",\"pid\":%lu,\"game_table_index\":%d,"
-        "\"first_frame_wait_ms\":%lu}\n",
+        "\"first_frame_wait_ms\":%lu,\"pipe_code_bytes\":%lu,\"pipe_code_detected\":false}\n",
         revision, static_cast<unsigned long>(server_pid_), game_table_index_,
-        static_cast<unsigned long>(first_frame_client_wait_ms));
+        static_cast<unsigned long>(first_frame_client_wait_ms),
+        static_cast<unsigned long>(pipe_code_bytes_));
     std::fflush(log);
   }
 }
@@ -377,6 +386,8 @@ void Server::disconnect_client(FILE* log, const char* reason) {
   }
   connected_ = false;
   first_frame_done_pending_ = false;
+  pipe_code_bytes_ = default_pipe_code_bytes;
+  pipe_code_detected_ = false;
   update_keepalive();
   if (log) {
     std::fprintf(log,
@@ -428,34 +439,72 @@ void Server::service_menu(FILE* log) {
 
 bool Server::write_frame_code(int code) {
   if (!pipe_ || pipe_ == INVALID_HANDLE_VALUE) return false;
-  const unsigned char byte = static_cast<unsigned char>(code);
+  // Little-endian: writing 1 byte of an int emits the low byte (JBWAPI code).
+  // Writing 4 bytes matches classic BWAPI Server.cpp / C++ BWAPIClient.
+  int value = code;
   DWORD written = 0;
-  return WriteFile(pipe_, &byte, pipe_code_bytes, &written, nullptr) && written == pipe_code_bytes;
+  return WriteFile(pipe_, &value, pipe_code_bytes_, &written, nullptr) && written == pipe_code_bytes_;
 }
 
 bool Server::read_frame_code(int expected, DWORD timeout_ms, FILE* log, const char* stage) {
   if (!pipe_ || pipe_ == INVALID_HANDLE_VALUE) return false;
   const DWORD start = GetTickCount();
-  const unsigned char want = static_cast<unsigned char>(expected);
   for (;;) {
     // Every retry path checks the overall deadline (wraparound-safe).
     if (elapsed_ms(start) >= timeout_ms) {
       if (log) {
         std::fprintf(log,
             "{\"stage\":\"jbwapi_client_wait_timeout\",\"revision\":\"%s\",\"wait_stage\":\"%s\","
-            "\"timeout_ms\":%lu,\"expected\":%d,\"pipe_code_bytes\":%lu}\n",
+            "\"timeout_ms\":%lu,\"expected\":%d,\"pipe_code_bytes\":%lu,\"pipe_code_detected\":%s}\n",
             revision, stage ? stage : "unknown", static_cast<unsigned long>(timeout_ms), expected,
-            static_cast<unsigned long>(pipe_code_bytes));
+            static_cast<unsigned long>(pipe_code_bytes_), pipe_code_detected_ ? "true" : "false");
         std::fflush(log);
       }
       return false;
     }
 
-    unsigned char byte = 0;
+    // Pre-detect: request up to 4 bytes so a C++ BWAPIClient 4-byte ACK is
+    // consumed in one ReadFile (avoids ERROR_MORE_DATA + drain that never
+    // accepts). JBWAPI's 1-byte message returns success with read==1.
+    // Post-detect: require the locked wire size exactly.
+    int value = 0;
     DWORD read = 0;
-    const BOOL ok = ReadFile(pipe_, &byte, pipe_code_bytes, &read, nullptr);
-    if (ok && read == pipe_code_bytes && byte == want) return true;
-    if (ok && read == pipe_code_bytes && byte != want) {
+    const DWORD request = pipe_code_detected_ ? pipe_code_bytes_ : cpp_pipe_code_bytes;
+    const BOOL ok = ReadFile(pipe_, &value, request, &read, nullptr);
+    if (ok && read == 0) {
+      Sleep(1);
+      continue;
+    }
+    if (ok && read > 0) {
+      if (!pipe_code_detected_) {
+        if (read == default_pipe_code_bytes || read == cpp_pipe_code_bytes) {
+          if (value == expected) {
+            pipe_code_bytes_ = read;
+            pipe_code_detected_ = true;
+            if (log) {
+              std::fprintf(log,
+                  "{\"stage\":\"jbwapi_pipe_code_detected\",\"revision\":\"%s\",\"wait_stage\":\"%s\","
+                  "\"pipe_code_bytes\":%lu,\"expected\":%d}\n",
+                  revision, stage ? stage : "unknown",
+                  static_cast<unsigned long>(pipe_code_bytes_), expected);
+              std::fflush(log);
+            }
+            return true;
+          }
+          // Wrong code at a valid wire size — keep waiting within deadline.
+          Sleep(1);
+          continue;
+        }
+        // Unexpected length (2 or 3): message already consumed; retry.
+        Sleep(1);
+        continue;
+      }
+      if (read == pipe_code_bytes_ && value == expected) return true;
+      if (read == pipe_code_bytes_ && value != expected) {
+        Sleep(1);
+        continue;
+      }
+      // Short/long vs locked size: treat as noise and keep waiting.
       Sleep(1);
       continue;
     }
@@ -466,11 +515,33 @@ bool Server::read_frame_code(int expected, DWORD timeout_ms, FILE* log, const ch
       continue;
     }
     if (!ok && err == ERROR_MORE_DATA) {
-      // Drain remainder of an unexpected longer message without hanging.
+      // Message longer than request. If pre-detect and the leading int-sized
+      // fragment matches expected with a classic 4-byte prefix, lock to 4 and
+      // drain the remainder. Otherwise drain and keep waiting.
+      if (!pipe_code_detected_ && read >= default_pipe_code_bytes) {
+        // value holds the bytes already copied (little-endian partial int).
+        // For a normal 4-byte code request this path is rare (message > 4).
+      }
       unsigned char drain = 0;
       DWORD drained = 0;
+      DWORD total = read;
       while (ReadFile(pipe_, &drain, 1, &drained, nullptr) && drained == 1) {
+        ++total;
         if (elapsed_ms(start) >= timeout_ms) break;
+      }
+      if (!pipe_code_detected_ && value == expected &&
+          (total == default_pipe_code_bytes || total == cpp_pipe_code_bytes)) {
+        pipe_code_bytes_ = total;
+        pipe_code_detected_ = true;
+        if (log) {
+          std::fprintf(log,
+              "{\"stage\":\"jbwapi_pipe_code_detected\",\"revision\":\"%s\",\"wait_stage\":\"%s\","
+              "\"pipe_code_bytes\":%lu,\"expected\":%d,\"via\":\"ERROR_MORE_DATA\"}\n",
+              revision, stage ? stage : "unknown",
+              static_cast<unsigned long>(pipe_code_bytes_), expected);
+          std::fflush(log);
+        }
+        return true;
       }
       continue;
     }

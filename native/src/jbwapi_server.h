@@ -11,11 +11,11 @@
 
 namespace jbwapi_server {
 
-// v2_rc11_first_frame_wait: MatchStart / first frame_done after connect use
-// 30s so BWEM-heavy onStart (Stardust/BananaBrain) can finish; later frames
-// keep default_client_wait_ms. Retains rc10 events/map audit, rc9 snapshot
-// fill, rc8 ID tables, rc7 TrainFighter, rc6 APM.
-inline constexpr const char* revision = "jbwapi_server_v2_rc11_first_frame_wait";
+// v2_rc12_pipe_auto: per-client auto-detect of 1-byte (JBWAPI) vs 4-byte
+// (C++ BWAPIClient / bwapi-dll-host) pipe codes. Default writes stay 1-byte
+// until the first ACK message size locks the session. Retains rc11 first-frame
+// wait, rc10 events/map, rc9 snapshot, rc8 ID tables, rc7 TrainFighter, rc6 APM.
+inline constexpr const char* revision = "jbwapi_server_v2_rc12_pipe_auto";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,
@@ -33,9 +33,14 @@ using ClientIngressHandler = void (*)(BWAPI::GameData* data, FILE* log, void* us
 // JBWAPI d6003b0 Client.java wire sizes (RandomAccessFile):
 //   server -> client : writeByte/readByte path consumes 1 byte per code
 //   client -> server : writeByte(1) sends exactly 1 byte
-// Classic BWAPI Server.cpp uses sizeof(int)==4 both ways. This exclusive
-// JBWAPI mode speaks the 1-byte JBWAPI wire, not the 4-byte C++ client wire.
-inline constexpr DWORD pipe_code_bytes = 1;
+// Classic BWAPI Client.cpp / Server.cpp use sizeof(int)==4 both ways.
+// Default pre-detect write size is 1-byte (PurpleWave-safe). C++ BWAPIClient
+// tolerates a short first read into an int; the first ACK message length
+// locks the session to 1 or 4 bytes without manual config.
+inline constexpr DWORD default_pipe_code_bytes = 1;
+inline constexpr DWORD cpp_pipe_code_bytes = 4;
+// Back-compat alias for callers that still expect this name as the JBWAPI default.
+inline constexpr DWORD pipe_code_bytes = default_pipe_code_bytes;
 
 struct Config {
   bool enabled = false;
@@ -67,6 +72,9 @@ public:
   DWORD server_pid() const { return server_pid_; }
   int game_table_index() const { return game_table_index_; }
   DWORD client_wait_ms() const { return config_.client_wait_ms; }
+  // Active wire size for this connected client (1 until first ACK detects 4).
+  DWORD pipe_code_bytes() const { return pipe_code_bytes_; }
+  bool pipe_code_detected() const { return pipe_code_detected_; }
 
   // Menu / out-of-match: keepalive + non-blocking accept. Never blocks the
   // game thread waiting for a client frame.
@@ -102,7 +110,7 @@ public:
   // Log ingress counts when no handler is registered (ignore policy).
   void log_ignored_client_commands(FILE* log, int frame);
 
-  // Test seam: wait for expected 1-byte pipe code with overall deadline.
+  // Test seam: wait for expected pipe code with overall deadline.
   bool read_frame_code_for_test(int expected, DWORD timeout_ms, FILE* log, const char* stage) {
     return read_frame_code(expected, timeout_ms, log, stage);
   }
@@ -116,6 +124,9 @@ private:
   bool table_slot_published_ = false;
   // True from client connect until the next frame_done wait completes/fails.
   bool first_frame_done_pending_ = false;
+  // Per-connection wire size; resets to default_pipe_code_bytes on disconnect.
+  DWORD pipe_code_bytes_ = default_pipe_code_bytes;
+  bool pipe_code_detected_ = false;
   DWORD server_pid_ = 0;
   int game_table_index_ = -1;
   HANDLE game_table_mapping_ = nullptr;
