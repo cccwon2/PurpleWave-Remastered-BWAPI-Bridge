@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -16,6 +17,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 from gui_backend import (  # noqa: E402
+    DEFAULT_DASHBOARD_URL,
     GuiBackend,
     LaunchOptions,
     demo_log_lines,
@@ -128,6 +130,7 @@ class ControlPanelApp:
         self._load_presets_into_ui()
         self._load_config_into_ui()
         self._refresh_history()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._tick()
 
     # ------------------------------------------------------------------ UI
@@ -371,12 +374,37 @@ class ControlPanelApp:
         self._append_log("STOP requested")
 
     def _on_dashboard(self) -> None:
+        # Start-Dashboard.ps1 has no -OpenBrowser; start/reuse server, then open OS browser.
+        already = self.backend.processes.is_running("dashboard")
+        known = self.backend.dashboard_url
         argv = self.backend.open_dashboard()
-        self._append_log("Dashboard → " + " ".join(argv))
+        if already and known:
+            url = known
+            self._append_log(f"Dashboard (reuse) → {url}")
+        else:
+            self._append_log("Dashboard → " + " ".join(argv))
+            # Brief wait for "[dashboard] … http://127.0.0.1:<port>" banner.
+            url = self.backend.resolve_dashboard_url(timeout=3.0) or DEFAULT_DASHBOARD_URL
+            self._append_log(f"Dashboard URL → {url}")
+        try:
+            webbrowser.open(url, new=2)
+        except Exception as exc:  # noqa: BLE001 — surface to operator
+            messagebox.showerror("Open browser failed", str(exc))
 
     def _on_overlay(self) -> None:
+        if self.backend.processes.is_running("overlay"):
+            self.backend.open_overlay()  # logs [overlay] already running; no second start
+            self._append_log("[overlay] already running")
+            return
         argv = self.backend.open_overlay()
         self._append_log("Overlay → " + " ".join(argv))
+
+    def _on_close(self) -> None:
+        try:
+            self.backend.processes.stop_all()
+        except Exception:  # noqa: BLE001 — still destroy the window
+            pass
+        self.root.destroy()
 
     def _on_report(self) -> None:
         argv = self.backend.build_report()
@@ -461,7 +489,7 @@ class ControlPanelApp:
         )
         if not self._log_paused.get():
             filt = self._log_filter.get().lower()
-            lines: List[str] = self.backend.processes.drain_output()
+            lines: List[str] = self.backend.consume_dashboard_log_lines()
             if self.backend.demo:
                 # One synthetic batch per tick (telemetry tick already advanced).
                 lines.extend(demo_log_lines(self.backend._demo_tick))

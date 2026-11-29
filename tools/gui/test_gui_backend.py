@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -26,6 +29,8 @@ class PresetTests(unittest.TestCase):
             self.assertTrue(data["_fallback"])
             self.assertIn("purplewave", data["presets"])
             choices = gb.list_preset_choices(data)
+            self.assertEqual(len(choices), 1)
+            self.assertEqual(choices[0]["id"].lower(), "purplewave")
             self.assertEqual(choices[0]["name"], "PurpleWave")
 
     def test_load_from_json(self) -> None:
@@ -50,9 +55,45 @@ class PresetTests(unittest.TestCase):
             )
             data = gb.load_presets(presets_path=path, repo_root=root)
             self.assertFalse(data["_fallback"])
+            # GUI choices are PurpleWave-only; krasi0-only JSON → FALLBACK purplewave.
             choices = gb.list_preset_choices(data)
             self.assertEqual(len(choices), 1)
-            self.assertEqual(choices[0]["botType"], "NativeExe")
+            self.assertEqual(choices[0]["id"].lower(), "purplewave")
+            self.assertEqual(choices[0]["name"], "PurpleWave")
+            self.assertEqual(choices[0]["botType"], "JavaJar")
+
+    def test_preset_choices_only_purplewave(self) -> None:
+        data = {
+            "schemaVersion": 1,
+            "presets": {
+                "PurpleWave": {
+                    "name": "PurpleWave",
+                    "botType": "JavaJar",
+                    "defaultPath": r"C:\Bots\PW\PurpleWave.jar",
+                },
+                "krasi0": {
+                    "name": "krasi0",
+                    "botType": "NativeExe",
+                    "defaultPath": r"C:\Bots\krasi0\krasi0.exe",
+                },
+                "monster": {"name": "Monster", "botType": "JavaJar"},
+            },
+            "_fallback": False,
+        }
+        choices = gb.list_preset_choices(data)
+        self.assertEqual(len(choices), 1)
+        self.assertEqual(choices[0]["id"].lower(), "purplewave")
+        self.assertEqual(choices[0]["name"], "PurpleWave")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            be_root = Path(tmp)
+            (be_root / "tools").mkdir()
+            (be_root / "scripts").mkdir()
+            be = gb.GuiBackend(repo_root=be_root, demo=True)
+            be.presets = data
+            ui = be.preset_choices()
+            self.assertEqual(len(ui), 1)
+            self.assertEqual(ui[0]["id"].lower(), "purplewave")
 
 
 class BridgeIniTests(unittest.TestCase):
@@ -347,6 +388,66 @@ class HealthTests(unittest.TestCase):
         statuses = {c["name"]: c["status"] for c in result["checks"]}
         self.assertEqual(statuses["PowerShell"], "PASS")
         self.assertIn(result["overall"], ("PASS", "WARN", "FAIL"))
+
+
+class DashboardUrlTests(unittest.TestCase):
+    def test_parse_dashboard_url(self) -> None:
+        self.assertEqual(
+            gb.parse_dashboard_url(
+                "[dashboard] Starting dashboard → http://127.0.0.1:8765/"
+            ),
+            "http://127.0.0.1:8765/",
+        )
+        self.assertEqual(
+            gb.parse_dashboard_url("ready at http://localhost:9000"),
+            "http://localhost:9000",
+        )
+        self.assertIsNone(gb.parse_dashboard_url("no url here"))
+        self.assertIsNone(gb.parse_dashboard_url(""))
+
+
+class OverlayReuseTests(unittest.TestCase):
+    def test_open_overlay_already_running_does_not_start(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools" / "overlay").mkdir(parents=True)
+            (root / "scripts").mkdir()
+            (root / "tools" / "overlay" / "Start-Overlay.ps1").write_text(
+                "# stub\n", encoding="utf-8"
+            )
+            be = gb.GuiBackend(repo_root=root, demo=False)
+            proc = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                job = gb.ManagedProcess(
+                    name="overlay",
+                    argv=["placeholder"],
+                    proc=proc,
+                    started_at=time.time(),
+                )
+                be.processes.jobs["overlay"] = job
+                self.assertTrue(be.processes.is_running("overlay"))
+
+                with mock.patch.object(
+                    be.processes, "start", wraps=be.processes.start
+                ) as start_mock:
+                    argv = be.open_overlay()
+                    start_mock.assert_not_called()
+
+                self.assertIs(be.processes.jobs["overlay"].proc, proc)
+                self.assertTrue(be.processes.is_running("overlay"))
+                self.assertIn("Start-Overlay.ps1", " ".join(argv))
+                lines = be.processes.drain_output()
+                self.assertTrue(
+                    any("[overlay] already running" in line for line in lines),
+                    lines,
+                )
+            finally:
+                proc.kill()
+                proc.wait(timeout=5)
 
 
 if __name__ == "__main__":
