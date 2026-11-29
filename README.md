@@ -1,53 +1,45 @@
 # PurpleWave Remastered BWAPI Bridge
 
-PurpleWave AI를 StarCraft: Remastered에서 구동하기 위한 BWAPI/JBWAPI 연동 프로젝트입니다. 연결 진단부터 AI 명령 전달과 실게임 검증까지, 연동에 필요한 도구와 문서를 관리합니다.
+StarCraft: Remastered에서 BWAPI 4.4 봇(PurpleWave AI 및 기타 Java/Native 봇)을 구동하기 위한 단독 완결형 네이티브 브리지·런처·관제 도구 저장소입니다.
 
-이 저장소에는 연결 진단용 Probe, 실행·검증 스크립트, 호환성 조사 및 AI 연결 문서가 있습니다. 실제 Remastered 측 서버·브리지 구현은 별도 [Pluto-Remastered-v2](https://github.com/cccwon2/Pluto-Remastered-v2) 저장소에서 관리합니다. 이 저장소만 빌드한다고 전체 PurpleWave AI 실행 환경이 완성되는 것은 아닙니다.
+네이티브 C++ 브리지(`native/` → `pluto-scr.dll`), 원클릭 런처(`scripts/`), GUI·웹 허브·HUD 오버레이·리플레이 분석·리그전·릴리스 도구(`tools/`), 그리고 읽기 전용 연결 진단 Probe가 모두 이 저장소에 통합되어 있습니다. 과거 초기 연동의 출발점이었던 [Pluto-Remastered-v2](https://github.com/cccwon2/Pluto-Remastered-v2) 저장소와 분리되어 단독으로 빌드·실행·배포할 수 있습니다.
 
 ## 1. 구조와 현재 상태
 
 ### 구성 요소
 
 ```text
-PurpleWave AI / 연결 진단 Probe
-              │ JBWAPI
+PurpleWave AI / 임의 BWAPI 4.4 봇 / 연결 진단 Probe
+              │ JBWAPI / BWAPI 4.4 IPC
               ▼
-Pluto BWAPI 호환 서버·브리지
+내장 네이티브 브리지 (native/ → pluto-scr.dll)
               │
               ▼
 StarCraft: Remastered
 ```
 
-위 그림은 구성 관계를 나타냅니다. Probe와 PurpleWave AI는 서로 다른 역할의 클라이언트이며, 동시 실행 지침이 아닙니다.
+위 그림은 구성 관계를 나타냅니다. Probe와 BWAPI 봇은 서로 다른 역할의 클라이언트이며, 동시 실행 지침이 아닙니다.
 
 | 구성 요소 | 역할 |
 |---|---|
-| PurpleWave AI | 전략 판단 및 생산·채집·건설·이동·전투 명령 |
-| JBWAPI | Java/Scala 클라이언트의 BWAPI 인터페이스 |
-| Pluto | Remastered 측 게임 데이터 제공 및 명령 연결 |
-| 이 저장소의 Probe | 읽기 전용 연결·데이터 수신 진단 |
-| 이 저장소의 스크립트·문서 | 실행 준비, 테스트, 호환성 및 검증 기록 |
+| BWAPI 4.4 봇 (PurpleWave 등) | 전략 판단 및 생산·채집·건설·이동·전투 명령 |
+| 내장 네이티브 브리지 (`native/`) | Remastered 측 게임 데이터 제공 및 명령 전달 (`pluto-scr.dll`) |
+| 런처·벤치마크 (`scripts/`) | 브리지 빌드, 봇 원클릭 실행, 매치 리포트, 연속 대전 |
+| 운영 도구 스위트 (`tools/`) | 데스크톱 GUI, 통합 웹 허브, HUD 오버레이, 리플레이 분석, 리그전, 릴리스 패키징 |
+| 연결 진단 Probe (`src/`) | 읽기 전용 연결·데이터 수신 진단 |
 
-### 진행 상황 — 2026-11-17 인계 기준
+### 저장소 구조 요약
 
-| 항목 | 상태 |
+| 영역 | 상태 |
 |---|---|
-| 로컬 PurpleWave 플레이 | 사용자 관찰로 생산·채집·건설·이동·전투 동작 확인 |
-| 마지막 적 건물 제거 | 구석 건물 하나를 제거하지 못하는 현상, 원인 미확정 |
-| 경기 종료까지 검증 | 미완료 |
-| regions1 소스 | Pluto PR #45로 보존, 인계 시점 병합 보류 |
-| 실게임 DLL과 PR 소스 대응 | 미확인 |
-| 해당 PR HEAD 재빌드 | VM의 libstdc++ 링크 문제로 미완료 |
+| 네이티브 브리지 (`native/`) | 이 저장소에 통합 완료 (`Build-NativeBridge.ps1`으로 Win32 `pluto-scr.dll` 단독 빌드 및 CTest 검증) |
+| 범용 봇 런처 (`scripts/`) | Java JAR / Native EXE 봇 원클릭 실행, 매치 리포트, 연속 대전 지원 |
+| 운영 도구 스위트 (`tools/`) | GUI, 통합 허브, 대시보드, HUD 오버레이, 리플레이 분석, 리포트 사이트, 프리셋, 진단, 리그전, 릴리스 패키징 |
+| 과거 인계 기록 (`docs/`) | 초기 [Pluto-Remastered-v2](https://github.com/cccwon2/Pluto-Remastered-v2) 연동 및 2026-11-17 인계 시점의 조사·검증 기록 보존 |
 
-위 상태는 사용자 관찰 및 인계 기록입니다. 전체 PurpleWave 호환성이나 모든 맵에서의 정상 동작을 보장하지 않습니다.
+## 2. PurpleWave AI 및 BWAPI 봇 연결
 
-[Pluto PR #45](https://github.com/cccwon2/Pluto-Remastered-v2/pull/45)의 인계 HEAD는 `4ef34187fcbe09e9dc7a57f6465f459c0a34d4d4`입니다. 이전 `region_shim_contract_test` PASS와 이 HEAD의 검증은 구분해야 합니다.
-
-`regions1`은 누락된 지역 정보를 채우기 위해 맵을 하나의 연결된 지역으로 취급하는 임시 호환 처리입니다. 정식 지역·경로 구현이 아니며, 분리된 지형을 연결된 것으로 잘못 판단할 수 있습니다. 마지막 건물 문제와의 인과관계는 확인되지 않았습니다.
-
-## 2. PurpleWave AI 연결
-
-전체 AI 실행 경로는 [PurpleWave AI 명령 경로](docs/purplewave-ai-command-path.md)를 참고하세요. Pluto의 `jbwapi_server_v2`를 통한 독점 AI 명령 경로를 다루며, 아래 Probe 실행 명령과는 별도입니다.
+전체 AI 실행 경로 배경은 [PurpleWave AI 명령 경로](docs/purplewave-ai-command-path.md)를 참고하세요.
 
 ### 로컬 네이티브 브리지 재빌드 (Windows)
 
@@ -144,15 +136,11 @@ pwsh -File .\tools\hub\Start-Hub.ps1
 | `tools/league/` | 멀티 봇 라운드로빈 리그전·Elo 랭킹 엔진 | `tools/league/Run-League.ps1` |
 | `tools/release/` | Win32 릴리스 패키징 및 번들 검증 자동화 | `tools/release/Build-Release.ps1` |
 
-의존: `Start-RemasterBot.ps1` / `Export-MatchReport.ps1` (generic launcher PR).
-
 - [로컬 네이티브 재빌드](docs/local-native-rebuild.md): pull → 빌드 → 원클릭 → `bridge.log`
 - [Windows 실환경 가이드](docs/windows-real-env-guide.md): 환경 준비와 운영 체크리스트
 - [호환성 감사](docs/compatibility-audit.md): 지원 범위와 제약 검토
 - [브리지 후보 검토](docs/bridge-selection.md): 브리지 선택 배경
 - [Probe 검증 기록](docs/first-probe-results.md): 연결 진단 결과
-
-현재 동작하는 DLL/JAR는 보존하세요. 다음 검증은 산출물 백업 후 별도 작업 디렉터리에서 고정된 PR HEAD의 Windows 빌드·테스트·실게임 재검증 순서로 진행합니다. 문서별 작성 시점과 검증 대상을 확인하세요.
 
 ## 3. 연결 진단 도구 — Probe
 
