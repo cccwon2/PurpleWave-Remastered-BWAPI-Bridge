@@ -63,3 +63,13 @@ multiplayer=0
 ```
 
 This standalone DLL always runs in JBWAPI server mode (no Pluto module path).
+
+## One-click PurpleWave (operator)
+
+From the repo root on Windows (PowerShell 7+), after building Win32 Release binaries:
+
+```powershell
+pwsh -NoProfile -File scripts\Start-PurpleWaveRemaster.ps1 -Force
+```
+
+Auto-starts `GameWorkingDirectory\StarCraft.exe` with `-launch` when no StarCraft process exists (default workdir `C:\Program Files (x86)\StarCraft\x86`), waits for the remaster main menu (Enter prompt), attaches via `scripts/Run-NativeBridge.ps1`, then starts PurpleWave. See root README §2.
