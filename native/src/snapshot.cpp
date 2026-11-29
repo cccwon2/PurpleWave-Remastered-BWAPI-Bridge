@@ -1,5 +1,7 @@
 #include "snapshot.h"
 #include "snapshot_convert.h"
+#include "snapshot_events.h"
+#include "snapshot_map.h"
 #include "scr_profile_13515_x86.h"
 #include "scr_layout.h"
 #include "worker_timing.h"
@@ -49,9 +51,9 @@ uint32_t Snapshot::unit_handle(int id) const {
   if (p<start || p>=end || (p-start)%U::size) return 0;
   return static_cast<uint32_t>((p-start)/U::size+1) | (uint32_t(read<uint8_t>(p+U::minor_unique_index)) << (length>1700 ? 13:11));
 }
-void Snapshot::event(BWAPI::EventType::Enum type,int id) {
+void Snapshot::event(BWAPI::EventType::Enum type,int v1,int v2) {
   if (data->eventCount >= data->MAX_EVENTS) throw std::runtime_error("BWAPI event capacity exceeded");
-  auto& e=data->events[data->eventCount++]; e.type=type; e.v1=id; e.v2=0;
+  auto& e=data->events[data->eventCount++]; e.type=type; e.v1=v1; e.v2=v2;
 }
 bool Snapshot::update(bool first) {
   const auto g=scr::game();
@@ -106,17 +108,23 @@ bool Snapshot::update(bool first) {
     for(unsigned i=0;i<8;++i)types[i]=read<uint8_t>(scr::players()+i*P::size+P::player_type);
     ally_slots=team_view::allies_of(self,types,[g](unsigned i,unsigned j){return read<uint8_t>(g+G::alliances+i*12+j);});
   }
-  for (auto& e:entries) e.seen=false;
+  for (auto& e:entries) { e.seen=false; e.alive=false; }
   std::vector<int> current;
   for (uint32_t head : {scr::first_active_unit(),scr::first_hidden_unit()}) {
+    const bool hidden_list = (head == scr::first_hidden_unit());
     std::unordered_set<uint32_t> traversed;
     for (uint32_t p=head;p;p=read<uint32_t>(p+4)) {
       if (traversed.size()>=10000 || !traversed.insert(p).second) throw std::runtime_error("Invalid SCR unit list");
       const auto sprite=read<uint32_t>(p+12);
       const auto type=read<uint16_t>(p+U::unit_id);
       const auto owner=read<uint8_t>(p+U::player);
+      const auto order=read<uint8_t>(p+U::order);
+      // BWAPI isUnitAlive: no sprite or Die ⇒ not alive for event purposes.
       if (!sprite || type>=228 || owner>=12) continue;
-      if (read<uint8_t>(p+U::order)==0 && read<uint8_t>(p+U::order_state)==1) continue;
+      if (order==BWAPI::Orders::Die) continue;
+      if (hidden_list && (type==BWAPI::UnitTypes::Unknown || type==BWAPI::UnitTypes::Protoss_Scarab)) continue;
+      int id=id_for(p);
+      entries[id].alive=true;
       // Own hidden units (e.g. loaded passengers and larva) remain accessible.
       auto visibility=read<uint8_t>(sprite+layout::Sprite::visibility_mask);
       if (owner!=self && owner!=11 && !(visibility & (1u<<self))) continue;
@@ -124,34 +132,67 @@ bool Snapshot::update(bool first) {
       // units appear from the next frame (as neutral) so they are never taken
       // for map-blocking neutral buildings.
       if (first && ally_as_neutral && ally_slots[owner]) continue;
-      int id=id_for(p); entries[id].seen=true; current.push_back(id);
+      entries[id].seen=true; current.push_back(id);
     }
   }
-  // JBWAPI EventHandler processes events in order and only allocates Game.units
-  // on MatchStart (game.init). Emitting UnitDiscover/UnitShow before MatchStart
-  // NPEs in unitCreate (null units[]). C++ BWAPI Client scans for MatchStart
-  // first, so trailing MatchStart was fine there; JBWAPI needs it first.
-  if (first) event(BWAPI::EventType::MatchStart,0);
+  auto emit=[&](BWAPI::EventType::Enum type,int v1,int v2){ event(type,v1,v2); };
+  // JBWAPI EventHandler allocates Game.units on MatchStart — must be first.
+  // BWAPI push_front(MatchStart) after unit collect yields the same client order.
+  if (first) snapshot_events::emit_match_start(emit);
+  // PlayerLeft rising edges (GameUpdate before unit callbacks).
+  for (unsigned i=0;i<12;++i) {
+    const bool now_left=data->players[i].leftGame;
+    snapshot_events::emit_player_left(static_cast<int>(i),player_left_prev[i],now_left,emit);
+    player_left_prev[i]=now_left;
+  }
   for (int id:current) {
-    auto before=data->units[id]; update_unit(id);
+    update_unit(id);
     auto& e=entries[id]; auto& after=data->units[id];
-    if (!e.accessible) { event(BWAPI::EventType::UnitDiscover,id); event(BWAPI::EventType::UnitShow,id); }
-    else {
-      if (before.type!=after.type) event(BWAPI::EventType::UnitMorph,id);
-      if (before.player!=after.player) event(BWAPI::EventType::UnitRenegade,id);
-      if (!before.isCompleted && after.isCompleted) event(BWAPI::EventType::UnitComplete,id);
+    snapshot_events::UnitHistory hist{
+        e.was_alive,e.accessible,e.was_visible,e.was_completed,
+        e.last_type,e.last_player,e.nuke_detected};
+    // Without CMI, accessible units are treated visible (BWAPI Show paired with Discover).
+    const bool visible=true;
+    snapshot_events::UnitFrameState st{id,true,true,visible,after.isCompleted!=0,after.type,after.player};
+    snapshot_events::emit_accessible_primary(st,hist,emit);
+    snapshot_events::emit_morph_renegade(st,hist,emit);
+    // NukeDetect: Ghost NukeTrack (GameUnits::extractUnitData).
+    if (after.type==BWAPI::UnitTypes::Terran_Ghost && after.order==BWAPI::Orders::NukeTrack) {
+      const int tx=after.orderTargetPositionX, ty=after.orderTargetPositionY;
+      const int tile_x=tx/32, tile_y=ty/32;
+      bool tile_vis=tile_x>=0 && tile_y>=0 && tile_x<data->mapWidth && tile_y<data->mapHeight &&
+                    data->isVisible[tile_x][tile_y];
+      snapshot_events::emit_nuke_detect(hist,true,tile_vis,tx,ty,emit);
+    } else if (after.type==BWAPI::UnitTypes::Terran_Ghost) {
+      snapshot_events::emit_nuke_detect(hist,false,false,0,0,emit);
     }
-    e.accessible=true;
+    snapshot_events::commit_accessible(hist,st);
+    e.was_alive=hist.was_alive; e.accessible=hist.was_accessible;
+    e.was_visible=hist.was_visible; e.was_completed=hist.was_completed;
+    e.last_type=hist.last_type; e.last_player=hist.last_player;
+    e.nuke_detected=hist.nuke_detected;
     if (after.player!=data->self) {
       ++data->players[after.player].visibleUnitCount[after.type];
     }
   }
-  for (size_t id=0;id<entries.size();++id) if(entries[id].accessible && !entries[id].seen) {
-    event(BWAPI::EventType::UnitHide,static_cast<int>(id)); event(BWAPI::EventType::UnitEvade,static_cast<int>(id));
-    data->units[id].exists=false; entries[id].accessible=false;
+  for (size_t id=0;id<entries.size();++id) {
+    auto& e=entries[id];
+    if (e.accessible && !e.seen) {
+      snapshot_events::UnitHistory hist{
+          e.was_alive,e.accessible,e.was_visible,e.was_completed,
+          e.last_type,e.last_player,e.nuke_detected};
+      snapshot_events::emit_leave({},hist,static_cast<int>(id),e.alive,emit);
+      data->units[id].exists=false;
+      e.accessible=false; e.was_visible=false;
+      e.nuke_detected=hist.nuke_detected;
+    }
+    // Fog-only alive units: mark was_alive so later Discover skips UnitCreate.
+    if (e.alive && !e.seen) e.was_alive=true;
+    else if (!e.alive) { e.was_alive=false; e.nuke_detected=false; }
   }
   if (first) data->initialUnitCount=static_cast<int>(entries.size());
-  else event(BWAPI::EventType::MatchFrame,0);
+  // BWAPI always appends MatchFrame (including the MatchStart frame).
+  snapshot_events::emit_match_frame(emit);
   update_bullets();
   return true;
 }
@@ -165,6 +206,8 @@ void Snapshot::update_players(uint32_t g) {
     p={}; text(p.name,raw+P::name,25);
     p.race=read<uint8_t>(raw+P::race); p.type=read<uint8_t>(raw+P::player_type); p.isNeutral=i==11;
     p.isParticipating=i<8 && (p.type==BWAPI::PlayerTypes::Player || p.type==BWAPI::PlayerTypes::Computer);
+    // BWAPI PlayerImpl: PlayerLeft / ComputerLeft ⇒ leftGame.
+    p.leftGame=snapshot_events::player_left_type(p.type);
     if(p.isParticipating && data->forceCount==3) {
       const auto team=read<uint8_t>(raw+P::team);p.force=team<=2?team:0;
     }
@@ -177,7 +220,9 @@ void Snapshot::update_players(uint32_t g) {
     if (data->enemy<0 && p.isParticipating && i!=unsigned(data->self) && p.isEnemy[data->self]) data->enemy=i;
     if (i<8) {
       auto x=read<uint16_t>(g+G::start_position+i*4),y=read<uint16_t>(g+G::start_position+i*4+2);
-      if (i==unsigned(data->self)) { p.startLocationX=x/32-2; p.startLocationY=y/32-1; }
+      if (i==unsigned(data->self) && x && y) {
+        snapshot_map::start_tile_from_pixel(x,y,p.startLocationX,p.startLocationY);
+      }
       auto victory=read<uint8_t>(g+G::victory_state+i);
       p.isDefeated=victory==1; p.isVictorious=victory==3;
     }
@@ -230,27 +275,29 @@ void Snapshot::update_map(uint32_t g,bool first) {
     for (unsigned i=0;i<8;++i) {
       auto x=read<uint16_t>(g+G::start_position+i*4),y=read<uint16_t>(g+G::start_position+i*4+2);
       if (!x || !y) continue;
-      auto& s=data->startLocations[data->startLocationCount++]; s.x=x/32-2; s.y=y/32-1;
+      auto& s=data->startLocations[data->startLocationCount++];
+      snapshot_map::start_tile_from_pixel(x,y,s.x,s.y);
     }
-    // BWAPI region mesh is not exposed by SCR. Without mapTileRegionId/regionCount,
-    // JBWAPI getRegionAt returns null and hasPath is always false, so
-    // canBuildHere rejects every worker build (PurpleWave pylon stall class B).
-    // Minimal shim: one accessible island covering the map (same islandID).
+    // BWAPI region mesh (SAIPathing) is not exposed by SCR. Without
+    // mapTileRegionId/regionCount, JBWAPI getRegionAt returns null and hasPath
+    // is always false → canBuildHere rejects every worker build (PW class B).
+    // regions1 shim: one accessible island covering the map (same islandID).
     // Not full BW choke/island fidelity — enough for hasPath same-group checks.
     data->regionCount=1;
+    auto shim=snapshot_map::one_island_shim(data->mapWidth,data->mapHeight);
     auto& r=data->regions[0];
     std::memset(&r,0,sizeof(r));
-    r.id=0;
-    r.islandID=0;
-    r.center_x=data->mapWidth*16;
-    r.center_y=data->mapHeight*16;
-    r.leftMost=0;
-    r.topMost=0;
-    r.rightMost=data->mapWidth*32-1;
-    r.bottomMost=data->mapHeight*32-1;
-    r.neighborCount=0;
-    r.isAccessible=true;
-    r.isHigherGround=false;
+    r.id=shim.id;
+    r.islandID=shim.island_id;
+    r.center_x=shim.center_x;
+    r.center_y=shim.center_y;
+    r.leftMost=shim.left;
+    r.topMost=shim.top;
+    r.rightMost=shim.right;
+    r.bottomMost=shim.bottom;
+    r.neighborCount=shim.neighbor_count;
+    r.isAccessible=shim.accessible;
+    r.isHigherGround=shim.higher_ground;
     for(int y=0;y<data->mapHeight;++y)
       for(int x=0;x<data->mapWidth;++x)
         data->mapTileRegionId[x][y]=0;
@@ -259,19 +306,19 @@ void Snapshot::update_map(uint32_t g,bool first) {
   if (!flags || !tiles || !cv5 || !vf4) throw std::runtime_error("Missing SCR terrain bindings");
   for(int y=0;y<data->mapHeight;++y) for(int x=0;x<data->mapWidth;++x) {
     auto f=read<uint32_t>(flags+4*(y*data->mapWidth+x));
-    data->isVisible[x][y]=(f&(1u<<data->self))==0;
-    data->isExplored[x][y]=(f&(1u<<(data->self+8)))==0;
-    data->hasCreep[x][y]=data->isVisible[x][y] && (f&0x40400000u)!=0;
-    data->isOccupied[x][y]=data->isVisible[x][y] && (f&0x08000000u)!=0;
+    data->isVisible[x][y]=snapshot_map::is_visible(f,data->self);
+    data->isExplored[x][y]=snapshot_map::is_explored(f,data->self);
+    data->hasCreep[x][y]=snapshot_map::has_creep(f,data->self);
+    data->isOccupied[x][y]=snapshot_map::is_occupied(f,data->self);
     if (!first) continue;
-    data->isBuildable[x][y]=(f&0x00840000u)==0;
-    data->getGroundHeight[x][y]=(f>>24)&7;
+    data->isBuildable[x][y]=snapshot_map::is_buildable(f);
+    data->getGroundHeight[x][y]=snapshot_map::ground_height(f);
     auto tile=read<uint16_t>(tiles+2*(y*data->mapWidth+x));
     auto mega=read<uint16_t>(cv5+(tile>>4)*52+20+(tile&15)*2);
     for(int my=0;my<4;++my) for(int mx=0;mx<4;++mx) {
       int wx=x*4+mx,wy=y*4+my;
-      bool edge=wy>=data->mapHeight*4-4 || (wy>=data->mapHeight*4-8 && (wx<20 || wx>=data->mapWidth*4-20));
-      data->isWalkable[wx][wy]=!edge && (read<uint16_t>(vf4+mega*32+(my*4+mx)*2)&1)!=0;
+      const bool mini=(read<uint16_t>(vf4+mega*32+(my*4+mx)*2)&1)!=0;
+      data->isWalkable[wx][wy]=snapshot_map::is_walkable(wx,wy,data->mapWidth,data->mapHeight,mini);
     }
   }
 }
