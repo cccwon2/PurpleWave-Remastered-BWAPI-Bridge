@@ -1,0 +1,39 @@
+# Linux offline contract / ID-table / encode ctest for native/ (no SCR DLL).
+name: linux-native-bridge
+
+on:
+  push:
+    paths:
+      - "native/**"
+      - ".github/workflows/linux-native-bridge.yml"
+  pull_request:
+    paths:
+      - "native/**"
+      - ".github/workflows/linux-native-bridge.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-ctest:
+    name: Linux offline ctest
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ ninja-build
+
+      - name: Configure and build (offline tests)
+        run: |
+          # Prefer g++ so libstdc++ resolves (clang as /usr/bin/c++ can fail -lstdc++).
+          CXX=g++ CC=gcc cmake -S native -B native/build -G Ninja -DBUILD_TESTING=ON
+          cmake --build native/build --parallel
+
+      - name: ctest
+        run: ctest --test-dir native/build --output-on-failure
