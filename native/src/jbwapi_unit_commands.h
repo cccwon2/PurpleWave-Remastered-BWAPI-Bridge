@@ -102,6 +102,9 @@ enum : int {
   Terran_SCV = 7,
   Terran_Dropship = 11,
   Terran_Bunker = 125,
+  Terran_Refinery = 110,
+  Zerg_Extractor = 149,
+  Protoss_Assimilator = 157,
   Zerg_Larva = 35,
   Zerg_Zergling = 37,
   Zerg_Hydralisk = 38,
@@ -328,6 +331,14 @@ inline bool is_building_type(int type) {
   return (type >= 106 && type <= 152) || (type >= 154 && type <= 175) || type == 131;
 }
 
+// Gas buildings (ResourceContainer morph-from-geyser). Attack_Unit → RightClick
+// engages them on Remaster; OrderTargeted Attack1 can be ignored while units
+// path-circle the footprint (live last-Refinery stall).
+inline bool is_refinery_type(int type) {
+  return type == UT::Terran_Refinery || type == UT::Zerg_Extractor
+      || type == UT::Protoss_Assimilator;
+}
+
 inline void right_click(std::vector<uint8_t>& b, int x, int y, int target_id,
                         int target_type, bool queued) {
   b.push_back(0x14);
@@ -383,6 +394,12 @@ inline std::vector<uint8_t> encode_legacy(const Cmd& c) {
       break;
     case UCT::Attack_Unit: {
       if (!encodable_id(c.targetIndex)) return {};
+      // Refinery/Extractor/Assimilator: Remaster engages via 0x14 RightClick with
+      // the real target type; 0x15+Attack1 can leave armies circling the building.
+      if (is_refinery_type(tt)) {
+        right_click(b, c.x, c.y, c.targetIndex, tt, q);
+        break;
+      }
       int order = Ord::Attack1;
       if (ut == UT::Protoss_Carrier || ut == UT::Hero_Gantrithor) order = Ord::CarrierAttack;
       else if (ut == UT::Protoss_Reaver || ut == UT::Hero_Warbringer) order = Ord::ReaverAttack;
