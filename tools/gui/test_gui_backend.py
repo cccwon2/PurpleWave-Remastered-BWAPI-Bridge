@@ -309,11 +309,11 @@ class CommandAssemblyTests(unittest.TestCase):
         self.assertIn("-SkipMatchReport", argv)
         self.assertIn("-GameWorkingDirectory", argv)
         self.assertIn("-BridgeDir", argv)
-        # Single -JavaArgs with comma-joined value (pwsh -File rejects repeated switches).
-        self.assertEqual(argv.count("-JavaArgs"), 1)
-        java_idx = argv.index("-JavaArgs")
+        # Colon form so -Xmx… is not parsed as a switch under pwsh -File.
+        java_tok = [a for a in argv if a.startswith("-JavaArgs:")]
+        self.assertEqual(len(java_tok), 1)
         self.assertEqual(
-            argv[java_idx + 1], "-Xmx1024m,-Dpurplewave.jbwapi.sync=true"
+            java_tok[0], "-JavaArgs:-Xmx1024m,-Dpurplewave.jbwapi.sync=true"
         )
 
     def test_assemble_native_exe(self) -> None:
@@ -328,10 +328,10 @@ class CommandAssemblyTests(unittest.TestCase):
         self.assertIn("NativeExe", argv)
         self.assertIn("-ExePath", argv)
         self.assertIn(r"D:\custom\bot.exe", argv)
-        # Single -ExeArgs with comma-joined value (pwsh -File rejects repeated switches).
-        self.assertEqual(argv.count("-ExeArgs"), 1)
-        exe_idx = argv.index("-ExeArgs")
-        self.assertEqual(argv[exe_idx + 1], "--quiet,--flag-b")
+        # Colon form so --quiet is not parsed as a switch under pwsh -File.
+        exe_tok = [a for a in argv if a.startswith("-ExeArgs:")]
+        self.assertEqual(len(exe_tok), 1)
+        self.assertEqual(exe_tok[0], "-ExeArgs:--quiet,--flag-b")
 
     def test_assemble_dll_host_stardust(self) -> None:
         presets = gb.load_presets(
@@ -350,11 +350,11 @@ class CommandAssemblyTests(unittest.TestCase):
             argv[exe_idx + 1],
         )
         self.assertTrue(Path(argv[exe_idx + 1]).is_absolute(), argv[exe_idx + 1])
-        self.assertEqual(argv.count("-ExeArgs"), 1)
-        args_idx = argv.index("-ExeArgs")
+        exe_tok = [a for a in argv if a.startswith("-ExeArgs:")]
+        self.assertEqual(len(exe_tok), 1)
         self.assertEqual(
-            argv[args_idx + 1],
-            r"--dll,C:\Bots\Stardust\Stardust.dll,--cwd,C:\Bots\Stardust",
+            exe_tok[0],
+            r"-ExeArgs:--dll,C:\Bots\Stardust\Stardust.dll,--cwd,C:\Bots\Stardust",
         )
 
     def test_assemble_side_tools(self) -> None:
