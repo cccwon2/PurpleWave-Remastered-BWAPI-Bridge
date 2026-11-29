@@ -1,0 +1,166 @@
+{
+  "Header": {
+    "Frames": 1440,
+    "Title": "Fixture Match",
+    "Map": "Fighting Spirit",
+    "Version": "1.21+",
+    "Slots": [
+      {
+        "ID": 0,
+        "Name": "PurpleWave",
+        "Race": {
+          "ID": 1,
+          "Name": "Protoss"
+        },
+        "Type": {
+          "ID": 2,
+          "Name": "Human"
+        },
+        "Team": 1
+      },
+      {
+        "ID": 1,
+        "Name": "Enemy",
+        "Race": {
+          "ID": 0,
+          "Name": "Zerg"
+        },
+        "Type": {
+          "ID": 2,
+          "Name": "Human"
+        },
+        "Team": 2
+      }
+    ]
+  },
+  "Commands": {
+    "Cmds": [
+      {
+        "Frame": 48,
+        "PlayerID": 0,
+        "Type": {
+          "ID": 12,
+          "Name": "Build"
+        },
+        "Unit": {
+          "ID": 156,
+          "Name": "Pylon"
+        }
+      },
+      {
+        "Frame": 96,
+        "PlayerID": 0,
+        "Type": {
+          "ID": 12,
+          "Name": "Build"
+        },
+        "Unit": {
+          "ID": 154,
+          "Name": "Gateway"
+        }
+      },
+      {
+        "Frame": 200,
+        "PlayerID": 0,
+        "Type": {
+          "ID": 31,
+          "Name": "Train"
+        },
+        "Unit": {
+          "ID": 64,
+          "Name": "Zealot"
+        }
+      },
+      {
+        "Frame": 240,
+        "PlayerID": 0,
+        "Type": {
+          "ID": 31,
+          "Name": "Train"
+        },
+        "Unit": {
+          "ID": 64,
+          "Name": "Zealot"
+        }
+      },
+      {
+        "Frame": 300,
+        "PlayerID": 0,
+        "Type": {
+          "ID": 48,
+          "Name": "Research"
+        },
+        "Tech": {
+          "ID": 10,
+          "Name": "Singularity Charge"
+        }
+      },
+      {
+        "Frame": 400,
+        "PlayerID": 0,
+        "Type": {
+          "ID": 50,
+          "Name": "Upgrade"
+        },
+        "Upgrade": {
+          "ID": 3,
+          "Name": "Ground Weapons"
+        }
+      },
+      {
+        "Frame": 500,
+        "PlayerID": 0,
+        "Type": {
+          "ID": 39,
+          "Name": "Train Fighter"
+        }
+      },
+      {
+        "Frame": 72,
+        "PlayerID": 0,
+        "Type": {
+          "ID": 99,
+          "Name": "Select"
+        }
+      },
+      {
+        "Frame": 72,
+        "PlayerID": 0,
+        "Type": {
+          "ID": 96,
+          "Name": "Right Click"
+        }
+      },
+      {
+        "Frame": 100,
+        "PlayerID": 1,
+        "Type": {
+          "ID": 31,
+          "Name": "Train"
+        },
+        "Unit": {
+          "ID": 37,
+          "Name": "Zergling"
+        }
+      }
+    ]
+  },
+  "Computed": {
+    "PlayerDescs": [
+      {
+        "PlayerID": 0,
+        "APM": 280,
+        "EAPM": 250,
+        "CmdCount": 9,
+        "EffectiveCmdCount": 8
+      },
+      {
+        "PlayerID": 1,
+        "APM": 40,
+        "EAPM": 38,
+        "CmdCount": 1,
+        "EffectiveCmdCount": 1
+      }
+    ]
+  }
+}

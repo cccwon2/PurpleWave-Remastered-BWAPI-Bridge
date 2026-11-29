@@ -1,6 +1,6 @@
 # Bridge live dashboard
 
-Local stdlib Python UI for live bridge APM, opcode mix, dedup/rate-limit drop rates, and recent match history.
+Local stdlib Python UI for live bridge APM, opcode mix, dedup/rate-limit drop rates, recent match history, and (when present) a **Replay vs bridge** card fed by `reports/replay_*.json` from `tools/replay-analyzer/`.
 
 Default URL: **http://127.0.0.1:8765**
 
@@ -19,6 +19,7 @@ Or:
 ```powershell
 python tools/dashboard/server.py --demo
 python tools/dashboard/server.py --log path\to\bridge.log --history path\to\reports\history.csv
+python tools/dashboard/server.py --replay-report path\to\reports\replay_match.json
 ```
 
 ## API
@@ -26,10 +27,10 @@ python tools/dashboard/server.py --log path\to\bridge.log --history path\to\repo
 | Path | Meaning |
 |---|---|
 | `GET /` | Dark SPA (`index.html`) |
-| `GET /api/snapshot` | JSON for charts / history table |
+| `GET /api/snapshot` | JSON for charts / history / optional `replay` report |
 | `GET /api/health` | `{ ok, demo }` |
 
-UI polls `/api/snapshot` every 2 seconds.
+UI polls `/api/snapshot` every 2 seconds. Snapshot includes `replay` + `replay_missing` when a `reports/replay_*.json` exists (newest by mtime, or `--replay-report`).
 
 ## `reports/history.csv`
 
@@ -46,6 +47,10 @@ timestamp,map,opponent,result,frames,packets_submitted,revision,notes
 python tools/dashboard/test_dashboard.py
 ```
 
+## Replay vs bridge
+
+Generate a report with `tools/replay-analyzer/` first; the dashboard only reads the JSON (no `.rep` required at serve time). Demo mode embeds a synthetic replay card.
+
 ## Scope
 
-This module is self-contained under `tools/dashboard/`. It does not modify `native/`, root `README.md`, or `scripts/Start-*.ps1`.
+This module is self-contained under `tools/dashboard/` (replay tab only for analyzer integration). It does not modify `native/`, root `README.md`, or `scripts/Start-*.ps1`.

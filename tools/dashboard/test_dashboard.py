@@ -122,6 +122,8 @@ class DemoSnapshotTests(unittest.TestCase):
             "opcodes",
             "drops",
             "history",
+            "replay",
+            "replay_missing",
         ):
             self.assertIn(key, snap)
         self.assertTrue(snap["demo"])
@@ -130,6 +132,9 @@ class DemoSnapshotTests(unittest.TestCase):
         self.assertGreaterEqual(len(snap["history"]["recent"]), 5)
         self.assertIn("dedup_rate", snap["drops"])
         self.assertIn("rate_limit_rate", snap["drops"])
+        self.assertFalse(snap["replay_missing"])
+        self.assertIn("apm", snap["replay"])
+        self.assertIn("suspect_totals", snap["replay"])
 
 
 class BuildSnapshotTests(unittest.TestCase):
@@ -145,6 +150,8 @@ class BuildSnapshotTests(unittest.TestCase):
             self.assertFalse(snap["log_missing"])
             self.assertFalse(snap["history_missing"])
             self.assertEqual(snap["history"]["wins"], 3)
+            self.assertTrue(snap["replay_missing"])
+            self.assertIsNone(snap["replay"])
             # Round-trip JSON for API shape
             json.dumps(snap)
 
@@ -160,6 +167,44 @@ class BuildSnapshotTests(unittest.TestCase):
             self.assertTrue(snap["log_missing"])
             self.assertTrue(snap["history_missing"])
             self.assertEqual(snap["apm"]["series"], [])
+            self.assertTrue(snap["replay_missing"])
+
+    def test_replay_report_loaded(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            reports = root / "reports"
+            reports.mkdir()
+            rep = {
+                "map": "Python",
+                "player_id": 0,
+                "loader": "fallback",
+                "apm": {
+                    "replay_apm": 100,
+                    "replay_eapm": 90,
+                    "bridge_apm": 200,
+                    "apm_ratio": 2.0,
+                },
+                "suspect_totals": {
+                    "0x1f": {"name": "Train", "replay": 2, "bridge": 1, "miss": 1}
+                },
+                "suspects": [],
+                "build_order": [],
+                "opcode_diff": [],
+            }
+            path = reports / "replay_python.json"
+            path.write_text(json.dumps(rep), encoding="utf-8")
+            found = dash.resolve_replay_report_path(None, root)
+            self.assertEqual(found, path.resolve())
+            snap = dash.build_snapshot(
+                root / "missing.log",
+                root / "missing.csv",
+                tail_kb=64,
+                demo=False,
+                replay_path=found,
+            )
+            self.assertFalse(snap["replay_missing"])
+            self.assertEqual(snap["replay"]["map"], "Python")
+            self.assertEqual(snap["replay"]["apm"]["replay_apm"], 100)
 
 
 if __name__ == "__main__":
