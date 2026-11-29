@@ -41,7 +41,7 @@
     },
     "bananabrain": {
       "name": "BananaBrain",
-      "race": "Zerg",
+      "race": "Protoss",
       "botType": "NativeExe",
       "defaultPath": "native\\build-win32\\Release\\bwapi-dll-host.exe",
       "javaArgs": [],
@@ -56,7 +56,7 @@
         "bwapi-data\\read",
         "bwapi-data\\write"
       ],
-      "notes": "BWAPI 4.4 AIModule DLL hosted by bwapi-dll-host.exe. Lobby race: Zerg.",
+      "notes": "BWAPI 4.4 AIModule DLL hosted by bwapi-dll-host.exe. Lobby race: Protoss.",
       "downloadHint": "SSCAIT / BASIL BananaBrain CLIENT package — place BananaBrain.dll under C:\\Bots\\BananaBrain\\. Build bwapi-dll-host via scripts/Build-NativeBridge.ps1."
     },
     "krasi0": {
