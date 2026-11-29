@@ -273,16 +273,77 @@ inline bool split_select_action(const std::vector<uint8_t>& legacy, std::vector<
   return !action.empty();
 }
 
-// Drop identical action bytes for the same unit within the last N frames.
+// Drop identical *intent* for the same unit within the last N frames.
 // Default N=12 (~0.5s at 24 fps): kills every-frame re-issue spam without
 // blocking intentional retargets (different action) or slow refreshes.
 inline constexpr int kDefaultDedupFrames = 12;
+// Ground-order dedup grid. 32px ≈ 1 build tile; absorbs path/micro 1px jitter
+// that would otherwise defeat byte-identical fingerprints every frame.
+inline constexpr int kDedupTilePixels = 32;
+
+inline bool is_unit_targeted_uct(int type) {
+  switch (type) {
+    case UCT::Attack_Unit:
+    case UCT::Set_Rally_Unit:
+    case UCT::Follow:
+    case UCT::Gather:
+    case UCT::Repair:
+    case UCT::Load:
+    case UCT::Unload:
+    case UCT::Right_Click_Unit:
+    case UCT::Use_Tech_Unit:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Dedup fingerprint from encoded action bytes. Submitted packets keep exact
+// coords; only the comparison key is stabilized:
+//   - unit-targeted (Attack_Unit / Gather / RC_Unit / …): zero xy — live
+//     fill_target_position_if_sentinel tracks moving targets every frame and
+//     made byte-identical dedup a no-op after PR #11.
+//   - ground orders (Move / Attack_Move / RC_Position / Build / …): quantize
+//     xy to kDedupTilePixels so sub-tile micro does not re-flood Select+Command.
+inline std::vector<uint8_t> make_dedup_fingerprint(const Cmd& c,
+                                                   const std::vector<uint8_t>& action) {
+  std::vector<uint8_t> fp = action;
+  if (fp.size() < 5) return fp;
+
+  auto put_xy = [&](size_t off, int x, int y) {
+    if (fp.size() < off + 4) return;
+    fp[off] = static_cast<uint8_t>(x & 0xff);
+    fp[off + 1] = static_cast<uint8_t>((x >> 8) & 0xff);
+    fp[off + 2] = static_cast<uint8_t>(y & 0xff);
+    fp[off + 3] = static_cast<uint8_t>((y >> 8) & 0xff);
+  };
+  auto quantize_xy = [&](size_t off) {
+    const int qx = (c.x / kDedupTilePixels) * kDedupTilePixels;
+    const int qy = (c.y / kDedupTilePixels) * kDedupTilePixels;
+    put_xy(off, qx, qy);
+  };
+
+  // 0x14 right-click (10B) / 0x15 targeted order (11B): [id][x:2][y:2][…]
+  if ((fp[0] == 0x14 && fp.size() >= 10) || (fp[0] == 0x15 && fp.size() >= 11)) {
+    if (is_unit_targeted_uct(c.type) && c.targetIndex >= 0)
+      put_xy(1, 0, 0);
+    else if (command_packet_includes_xy(c.type))
+      quantize_xy(1);
+    return fp;
+  }
+  // 0x0c place/land: [0x0c][order][x:2][y:2][type:2]
+  if (fp[0] == 0x0c && fp.size() >= 8 && command_packet_includes_xy(c.type)) {
+    quantize_xy(2);
+    return fp;
+  }
+  return fp;
+}
 
 struct CommandDeduper {
   int window_frames = kDefaultDedupFrames;
   struct Entry {
     int frame = -1;
-    std::vector<uint8_t> action;
+    std::vector<uint8_t> action;  // stabilized fingerprint, not raw packet bytes
   };
   std::unordered_map<int, Entry> by_unit;
 
@@ -719,13 +780,14 @@ inline EncodeResult encode_batch(const Cmd* cmds, int count, std::vector<uint8_t
     std::vector<uint8_t> action;
     int select_count = 0;
     const bool split_ok = split_select_action(legacy, action, select_count);
-    // Fingerprint for dedup: action bytes when Select-prefixed; else full packet.
-    const std::vector<uint8_t>& fp = split_ok ? action : legacy;
+    // Stabilized fingerprint (xy zeroed / tile-quantized); raw action still emitted.
+    const std::vector<uint8_t> fp =
+        make_dedup_fingerprint(c, split_ok ? action : legacy);
     if (deduper && deduper->should_drop(c.unitIndex, frame, fp)) {
       ++r.deduped;
       continue;
     }
-    // Claim unit+action immediately so duplicate rows in the same ingress
+    // Claim unit+intent immediately so duplicate rows in the same ingress
     // (and later frames inside the window) are dropped before Select emit.
     if (deduper) deduper->remember(c.unitIndex, frame, fp);
 
