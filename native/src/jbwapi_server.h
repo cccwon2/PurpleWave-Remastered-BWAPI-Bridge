@@ -11,11 +11,12 @@
 
 namespace jbwapi_server {
 
-// v2_rc9_snapshot_audit: Remaster→GameData fill vs BWAPI 4.4 UnitUpdate
-// (interceptor/scarab counts, hasNuke, idle/constructing parity, always-
-// researched techs + Nuclear_Strike, bullet clear + convert helper).
-// Retains rc8 ID-table audit, rc7 TrainFighter, rc6 APM rate-limit.
-inline constexpr const char* revision = "jbwapi_server_v2_rc9_snapshot_audit";
+// v2_rc10_events_map_audit: EventData emit order vs BWAPI 4.4 GameUnits/
+// GameUpdate (Create/Complete/Discover/Show/Hide/Evade/Destroy, NukeDetect,
+// PlayerLeft, MatchFrame on start frame) + map/vision tile decode + start
+// tile (pixel-64,-48)/32; regions1 one-island shim retained.
+// Retains rc9 snapshot fill, rc8 ID tables, rc7 TrainFighter, rc6 APM.
+inline constexpr const char* revision = "jbwapi_server_v2_rc10_events_map_audit";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,

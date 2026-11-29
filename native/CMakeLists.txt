@@ -133,6 +133,13 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(snapshot-conversion-test)
   add_test(NAME snapshot-conversion COMMAND snapshot-conversion-test)
 
+  # Event emit order + map/vision tile decode vs BWAPI 4.4 (no SCR).
+  add_executable(snapshot-events-map-test tests/snapshot_events_map_test.cpp)
+  target_include_directories(snapshot-events-map-test PRIVATE "${SRC}" "${BW}/include")
+  target_compile_definitions(snapshot-events-map-test PRIVATE NOMINMAX)
+  jbwapi_msvc_warnings(snapshot-events-map-test)
+  add_test(NAME snapshot-events-map COMMAND snapshot-events-map-test)
+
   # ABI sizeof/offsetof vs JBWAPI d6003b0 (MSVC Win32 is authoritative for inject).
   add_executable(jbwapi-layout-test tests/jbwapi_layout_test.cpp)
   target_include_directories(jbwapi-layout-test PRIVATE "${SRC}" "${BW}/include")

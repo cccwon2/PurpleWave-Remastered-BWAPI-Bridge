@@ -39,12 +39,25 @@ public:
   }
 private:
   std::array<bool,12> ally_slots{};
-  struct Entry { uint32_t pointer; uint8_t generation; bool accessible = false; bool seen = false; };
+  std::array<bool,12> player_left_prev{};
+  struct Entry {
+    uint32_t pointer;
+    uint8_t generation;
+    bool accessible = false;
+    bool seen = false;   // accessible this frame
+    bool alive = false;  // in SCR lists this frame (incl. fog)
+    bool was_alive = false;
+    bool was_visible = false;
+    bool was_completed = false;
+    int last_type = -1;
+    int last_player = -1;
+    bool nuke_detected = false;
+  };
   std::vector<Entry> entries;
   std::unordered_map<uint64_t,int> ids;
   int id_for(uint32_t pointer);
   int known_id(uint32_t pointer) const;
-  void event(BWAPI::EventType::Enum type, int id);
+  void event(BWAPI::EventType::Enum type, int v1, int v2 = 0);
   void update_players(uint32_t game);
   void update_map(uint32_t game, bool first);
   void update_unit(int id);
