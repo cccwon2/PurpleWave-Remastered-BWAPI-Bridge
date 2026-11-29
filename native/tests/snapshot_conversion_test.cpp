@@ -1,0 +1,201 @@
+// Offline Remaster→BWAPI 4.4 GameData conversion contracts (no SCR).
+// Mirrors bwapi/bwapi UnitUpdate.cpp + CUnit.h / CBullet.h / Client *Data.h.
+#include "snapshot_convert.h"
+#include "scr_layout.h"
+#include <BWAPI/Client/BulletData.h>
+#include <BWAPI/Client/PlayerData.h>
+#include <BWAPI/Client/UnitData.h>
+#include <BWAPI/TechType.h>
+#include <BWAPI/UnitType.h>
+#include <BWAPI/UpgradeType.h>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace {
+int failures = 0;
+void expect(bool ok, const char* name) {
+  if (!ok) {
+    std::printf("FAIL %s\n", name);
+    ++failures;
+  } else {
+    std::printf("OK %s\n", name);
+  }
+}
+void expect_eq(int got, int want, const char* name) {
+  if (got != want) {
+    std::printf("FAIL %s got=%d want=%d\n", name, got, want);
+    ++failures;
+  } else {
+    std::printf("OK %s=%d\n", name, got);
+  }
+}
+}  // namespace
+
+static void test_layout_constants() {
+  expect(layout::Unit::size == snapshot_convert::k_cunit_size, "CUnit size 336");
+  expect(layout::Bullet::size == snapshot_convert::k_cbullet_size, "CBullet size 112");
+  expect_eq(static_cast<int>(layout::Unit::carrier_in_hanger_count), 200,
+            "carrier.inHangerCount offset");
+  expect_eq(static_cast<int>(layout::Unit::carrier_out_hanger_count), 201,
+            "carrier.outHangerCount offset");
+  expect_eq(static_cast<int>(layout::Unit::silo_ready), 212, "silo.bReady offset");
+  expect_eq(static_cast<int>(layout::Unit::building_upgrade_research_time), 198,
+            "building.upgradeResearchTime");
+  expect_eq(static_cast<int>(layout::Unit::building_tech_type), 200, "building.techType");
+  expect_eq(static_cast<int>(layout::Unit::building_upgrade_type), 201,
+            "building.upgradeType");
+}
+
+static void test_ceil256() {
+  expect_eq(snapshot_convert::ceil256(0), 0, "ceil256(0)");
+  expect_eq(snapshot_convert::ceil256(1), 1, "ceil256(1)");
+  expect_eq(snapshot_convert::ceil256(256), 1, "ceil256(256)");
+  expect_eq(snapshot_convert::ceil256(257), 2, "ceil256(257)");
+  expect_eq(snapshot_convert::ceil256(255), 1, "ceil256(255)");
+}
+
+static void test_fighter_counts() {
+  BWAPI::UnitData d{};
+  snapshot_convert::fill_fighter_counts(d, BWAPI::UnitTypes::Enum::Protoss_Carrier, 4, 2);
+  expect_eq(d.interceptorCount, 6, "Carrier interceptors in+out");
+  expect_eq(d.scarabCount, 0, "Carrier scarabs zero");
+
+  d = {};
+  snapshot_convert::fill_fighter_counts(d, BWAPI::UnitTypes::Enum::Hero_Gantrithor, 8, 0);
+  expect_eq(d.interceptorCount, 8, "Gantrithor interceptors");
+
+  d = {};
+  snapshot_convert::fill_fighter_counts(d, BWAPI::UnitTypes::Enum::Protoss_Reaver, 5, 99);
+  expect_eq(d.scarabCount, 5, "Reaver scarabs=inHanger only");
+  expect_eq(d.interceptorCount, 0, "Reaver interceptors zero");
+
+  d = {};
+  snapshot_convert::fill_fighter_counts(d, BWAPI::UnitTypes::Enum::Hero_Warbringer, 3, 1);
+  expect_eq(d.scarabCount, 3, "Warbringer scarabs");
+
+  d = {};
+  snapshot_convert::fill_fighter_counts(d, BWAPI::UnitTypes::Enum::Protoss_Zealot, 7, 7);
+  expect_eq(d.interceptorCount, 0, "Zealot no hangar");
+  expect_eq(d.scarabCount, 0, "Zealot no scarabs");
+
+  std::vector<std::uint8_t> raw(layout::Unit::size, 0);
+  raw[layout::Unit::carrier_in_hanger_count] = 2;
+  raw[layout::Unit::carrier_out_hanger_count] = 3;
+  d = {};
+  snapshot_convert::fill_fighter_counts_from_cunit(
+      d, BWAPI::UnitTypes::Enum::Protoss_Carrier, raw.data());
+  expect_eq(d.interceptorCount, 5, "from_cunit Carrier 2+3");
+}
+
+static void test_tech_always_researched() {
+  expect(snapshot_convert::tech_always_researched(BWAPI::TechTypes::Enum::Scanner_Sweep),
+         "Scanner_Sweep always");
+  expect(snapshot_convert::tech_always_researched(BWAPI::TechTypes::Enum::Healing),
+         "Healing always");
+  expect(snapshot_convert::tech_always_researched(BWAPI::TechTypes::Enum::Archon_Warp),
+         "Archon_Warp always");
+  expect(snapshot_convert::tech_always_researched(BWAPI::TechTypes::Enum::Dark_Archon_Meld),
+         "Dark_Archon_Meld always");
+  expect(!snapshot_convert::tech_always_researched(BWAPI::TechTypes::Enum::Stim_Packs),
+         "Stim not always");
+  expect(!snapshot_convert::tech_always_researched(BWAPI::TechTypes::Enum::Psionic_Storm),
+         "Psi Storm not always");
+}
+
+static void test_bullet_parse_and_fill() {
+  std::vector<std::uint8_t> raw(layout::Bullet::size, 0);
+  // exists=1 at +8
+  raw[8] = 1;
+  // position 100,200 at +0x28
+  raw[0x28] = 100;
+  raw[0x29] = 0;
+  raw[0x2A] = 200;
+  raw[0x2B] = 0;
+  // velocity 256,0 → 1.0, 0.0
+  raw[0x40] = 0;
+  raw[0x41] = 1;  // 256 le
+  // direction 64 → angle 0
+  raw[0x4A] = 64;
+  raw[0x4C] = 3;   // player
+  raw[0x60] = 42;  // weapon / BulletType
+  raw[0x61] = 17;  // removeTimer
+  // target pos
+  raw[0x58] = 50;
+  raw[0x59] = 0;
+  raw[0x5A] = 60;
+  raw[0x5B] = 0;
+
+  auto view = snapshot_convert::parse_cbullet(raw.data());
+  expect_eq(static_cast<int>(view.exists), 1, "parse exists");
+  expect_eq(view.position_x, 100, "parse posX");
+  expect_eq(view.position_y, 200, "parse posY");
+  expect_eq(view.player, 3, "parse player");
+  expect_eq(view.weapon_type, 42, "parse weapon");
+  expect_eq(view.remove_timer, 17, "parse timer");
+
+  BWAPI::BulletData out{};
+  view.sprite_visibility = 1u << 1;  // visible to player 1
+  snapshot_convert::fill_bullet_data(out, 7, view, 11, 22, /*self=*/1);
+  expect_eq(out.id, 7, "bullet id");
+  expect_eq(out.type, 42, "bullet type=weapon");
+  expect_eq(out.source, 11, "bullet source");
+  expect_eq(out.target, 22, "bullet target");
+  expect_eq(out.positionX, 100, "bullet x");
+  expect_eq(out.positionY, 200, "bullet y");
+  expect_eq(out.removeTimer, 17, "bullet timer");
+  expect(out.exists, "bullet exists");
+  expect(out.isVisible[1], "visible to self");
+  expect(!out.isVisible[0], "not visible p0 without CMI");
+  expect(out.angle == 0.0, "direction 64 → angle 0");
+  expect(out.velocityX == 1.0, "velocityX 256/256");
+}
+
+static void test_client_struct_field_presence() {
+  // Sanity: fields the audit targets exist at stable Client layout positions
+  // (full ABI offsetof proof remains jbwapi-layout-test on Win32).
+  BWAPI::UnitData u{};
+  u.interceptorCount = 1;
+  u.scarabCount = 2;
+  u.shields = 3;
+  u.energy = 4;
+  u.isCloaked = true;
+  u.isDetected = true;
+  u.isInvincible = true;
+  u.isCompleted = true;
+  u.isConstructing = true;
+  u.remainingBuildTime = 5;
+  u.remainingTrainTime = 6;
+  u.remainingResearchTime = 7;
+  u.remainingUpgradeTime = 8;
+  u.order = 9;
+  u.target = 10;
+  u.carrier = 11;
+  u.addon = 12;
+  expect_eq(u.interceptorCount, 1, "UnitData.interceptorCount writable");
+  expect_eq(u.scarabCount, 2, "UnitData.scarabCount writable");
+
+  BWAPI::PlayerData p{};
+  p.upgradeLevel[0] = 2;
+  p.hasResearched[BWAPI::TechTypes::Enum::Stim_Packs] = true;
+  p.hasResearched[BWAPI::TechTypes::Enum::Nuclear_Strike] = true;
+  expect_eq(p.upgradeLevel[0], 2, "PlayerData.upgradeLevel writable");
+  expect(p.hasResearched[BWAPI::TechTypes::Enum::Nuclear_Strike],
+         "PlayerData.hasResearched[Nuclear_Strike]");
+
+  BWAPI::BulletData b{};
+  b.exists = true;
+  b.type = 1;
+  expect(b.exists, "BulletData.exists writable");
+}
+
+int main() {
+  test_layout_constants();
+  test_ceil256();
+  test_fighter_counts();
+  test_tech_always_researched();
+  test_bullet_parse_and_fill();
+  test_client_struct_field_presence();
+  std::printf("snapshot_conversion failures=%d\n", failures);
+  return failures == 0 ? 0 : 1;
+}

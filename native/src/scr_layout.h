@@ -93,6 +93,14 @@ constexpr size_t padding = 66458;
 }
 namespace Unit {
 constexpr size_t size = 336;
+// CUnit::carrier / reaver hangar counts inside unit_specific (0xC0).
+constexpr size_t carrier_in_hanger_count = 200;   // u8
+constexpr size_t carrier_out_hanger_count = 201;  // u8
+constexpr size_t silo_ready = 212;                // bool (Nuclear Silo hasNuke)
+constexpr size_t building_upgrade_research_time = 198;  // u16
+constexpr size_t building_tech_type = 200;               // u8
+constexpr size_t building_upgrade_type = 201;            // u8
+constexpr size_t building_larva_timer = 202;             // u8
 constexpr size_t flingy = 0;
 constexpr size_t player = 76;
 constexpr size_t order = 77;
@@ -248,5 +256,22 @@ constexpr size_t size = 144;
 constexpr size_t provided = 0;
 constexpr size_t used = 48;
 constexpr size_t max = 96;
+}
+// BW::CBullet (112 bytes). Remaster first-active pointer not yet in
+// scr_profile_13515_x86.h — Snapshot clears GameData.bullets until bound.
+namespace Bullet {
+constexpr size_t size = 112;
+constexpr size_t prev = 0;
+constexpr size_t next = 4;
+constexpr size_t exists = 8;
+constexpr size_t sprite = 12;
+constexpr size_t position = 40;
+constexpr size_t current_speed = 64;
+constexpr size_t current_direction = 74;
+constexpr size_t player = 76;
+constexpr size_t attack_target = 88;
+constexpr size_t weapon_type = 96;
+constexpr size_t remove_timer = 97;
+constexpr size_t source_unit = 100;
 }
 }
