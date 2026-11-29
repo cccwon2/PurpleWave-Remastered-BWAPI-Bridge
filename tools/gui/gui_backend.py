@@ -564,14 +564,16 @@ def assemble_remaster_bot_command(
         if bot_path:
             argv += ["-ExePath", bot_path]
         exe_args = preset.get("exeArgs") or []
-        for a in exe_args:
-            argv += ["-ExeArgs", str(a)]
+        if exe_args:
+            # Single -ExeArgs for -File binding (repeated switches fail with "specified more than once").
+            argv += ["-ExeArgs", ",".join(str(a) for a in exe_args)]
     else:
         if bot_path:
             argv += ["-JarPath", bot_path]
         java_args = preset.get("javaArgs") or []
-        for a in java_args:
-            argv += ["-JavaArgs", str(a)]
+        if java_args:
+            # Single -JavaArgs for -File binding (repeated switches fail with "specified more than once").
+            argv += ["-JavaArgs", ",".join(str(a) for a in java_args)]
     if opts.game_working_directory:
         argv += ["-GameWorkingDirectory", opts.game_working_directory]
     if opts.bridge_dir:

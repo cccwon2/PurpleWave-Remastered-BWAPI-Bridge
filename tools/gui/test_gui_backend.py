@@ -180,13 +180,13 @@ class CommandAssemblyTests(unittest.TestCase):
                             "name": "PurpleWave",
                             "botType": "JavaJar",
                             "defaultPath": r"C:\Bots\PW\PurpleWave.jar",
-                            "javaArgs": ["-Xmx1024m"],
+                            "javaArgs": ["-Xmx1024m", "-Dpurplewave.jbwapi.sync=true"],
                         },
                         "krasi0": {
                             "name": "krasi0",
                             "botType": "NativeExe",
                             "defaultPath": r"C:\Bots\krasi0\krasi0.exe",
-                            "exeArgs": ["--quiet"],
+                            "exeArgs": ["--quiet", "--flag-b"],
                         },
                     },
                 }
@@ -227,7 +227,12 @@ class CommandAssemblyTests(unittest.TestCase):
         self.assertIn("-SkipMatchReport", argv)
         self.assertIn("-GameWorkingDirectory", argv)
         self.assertIn("-BridgeDir", argv)
-        self.assertIn("-JavaArgs", argv)
+        # Single -JavaArgs with comma-joined value (pwsh -File rejects repeated switches).
+        self.assertEqual(argv.count("-JavaArgs"), 1)
+        java_idx = argv.index("-JavaArgs")
+        self.assertEqual(
+            argv[java_idx + 1], "-Xmx1024m,-Dpurplewave.jbwapi.sync=true"
+        )
 
     def test_assemble_native_exe(self) -> None:
         presets = gb.load_presets(
@@ -241,7 +246,10 @@ class CommandAssemblyTests(unittest.TestCase):
         self.assertIn("NativeExe", argv)
         self.assertIn("-ExePath", argv)
         self.assertIn(r"D:\custom\bot.exe", argv)
-        self.assertIn("-ExeArgs", argv)
+        # Single -ExeArgs with comma-joined value (pwsh -File rejects repeated switches).
+        self.assertEqual(argv.count("-ExeArgs"), 1)
+        exe_idx = argv.index("-ExeArgs")
+        self.assertEqual(argv[exe_idx + 1], "--quiet,--flag-b")
 
     def test_assemble_side_tools(self) -> None:
         dash = gb.assemble_dashboard_command(
