@@ -145,6 +145,22 @@ function Test-HostSupported {
     return ($null -ne $psi.ArgumentList)
 }
 
+# Expand -JavaArgs/-ExeArgs for ProcessStartInfo: each element may be a comma-joined
+# string from pwsh -File (GUI), or a normal array element. Drop empty parts.
+function Expand-CommaJoinedArgList {
+    param([string[]]$Values)
+    $out = [System.Collections.Generic.List[string]]::new()
+    foreach ($a in @($Values)) {
+        if ($null -eq $a) { continue }
+        foreach ($part in ("$a" -split ',')) {
+            if ($part.Length -gt 0) {
+                $out.Add($part) | Out-Null
+            }
+        }
+    }
+    return , $out.ToArray()
+}
+
 function Resolve-JavaPath {
     param([string]$Configured)
     if ($Configured) {
@@ -705,10 +721,8 @@ function Invoke-JavaJarClient {
     $psi.FileName = $ResolvedJava
     $psi.WorkingDirectory = $GameWorkDir
     $psi.UseShellExecute = $false
-    foreach ($a in @($ExtraJavaArgs)) {
-        if ($null -ne $a -and "$a".Length -gt 0) {
-            $null = $psi.ArgumentList.Add("$a")
-        }
+    foreach ($a in @(Expand-CommaJoinedArgList -Values $ExtraJavaArgs)) {
+        $null = $psi.ArgumentList.Add("$a")
     }
     if ($ServerPid -gt 0) {
         $null = $psi.ArgumentList.Add("-Dbwapi.serverProcessId=$ServerPid")
@@ -792,20 +806,16 @@ function Invoke-NativeExeClient {
         # Classic cmd form: /d /c ""path\to\file.cmd" "arg1""
         $cmdParts = [System.Collections.Generic.List[string]]::new()
         $cmdParts.Add(('"{0}"' -f $exeResolved)) | Out-Null
-        foreach ($a in @($ExeArgumentList)) {
-            if ($null -ne $a -and "$a".Length -gt 0) {
-                $escaped = ("$a").Replace('"', '""')
-                $cmdParts.Add(('"{0}"' -f $escaped)) | Out-Null
-            }
+        foreach ($a in @(Expand-CommaJoinedArgList -Values $ExeArgumentList)) {
+            $escaped = ("$a").Replace('"', '""')
+            $cmdParts.Add(('"{0}"' -f $escaped)) | Out-Null
         }
         $psi.Arguments = '/d /c "' + ($cmdParts -join ' ') + '"'
     }
     else {
         $psi.FileName = $exeResolved
-        foreach ($a in @($ExeArgumentList)) {
-            if ($null -ne $a -and "$a".Length -gt 0) {
-                $null = $psi.ArgumentList.Add("$a")
-            }
+        foreach ($a in @(Expand-CommaJoinedArgList -Values $ExeArgumentList)) {
+            $null = $psi.ArgumentList.Add("$a")
         }
     }
 
