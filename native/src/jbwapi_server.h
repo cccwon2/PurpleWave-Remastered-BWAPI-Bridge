@@ -11,12 +11,11 @@
 
 namespace jbwapi_server {
 
-// v2_rc6_apm_rate_limit: widen identical-intent dedup (48f) + per-unit hot
-// command rate-limit (24f) for Move/Attack/RC/Rally/Gather spam so practical
-// APM falls to hundreds–low thousands; Train/Build/Upgrade/Research exempt.
-// Retains rc5 rematch_mapclear, stable-fp fingerprints, Select≤12 batch,
-// refinery RightClick, rematch pipe reconnect.
-inline constexpr const char* revision = "jbwapi_server_v2_rc6_apm_rate_limit";
+// v2_rc7_train_fighter: Train→Interceptor/Scarab encodes TrainFighter 0x27
+// (not generic Train 0x1F); fix Carrier/Gantrithor/Warbringer UT ids.
+// Retains rc6 APM rate-limit, rc5 rematch_mapclear, stable-fp fingerprints,
+// Select≤12 batch, refinery RightClick, rematch pipe reconnect.
+inline constexpr const char* revision = "jbwapi_server_v2_rc7_train_fighter";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,
