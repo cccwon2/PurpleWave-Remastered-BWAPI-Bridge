@@ -81,6 +81,22 @@ RE_INT_FIELD = re.compile(
 )
 RE_STAGE = re.compile(r'"stage"\s*:\s*"([^"]+)"')
 RE_REVISION = re.compile(r'"revision"\s*:\s*"([^"]*)"')
+# Start-Dashboard.ps1 / server banners: http://127.0.0.1:8765/ or localhost.
+RE_DASHBOARD_URL = re.compile(
+    r"https?://(?:127\.0\.0\.1|localhost):\d+(?:/[^\s]*)?",
+    re.IGNORECASE,
+)
+DEFAULT_DASHBOARD_URL = "http://127.0.0.1:8765/"
+
+
+def parse_dashboard_url(text: str) -> Optional[str]:
+    """Extract the first http(s)://127.0.0.1:<port> or localhost URL from log text."""
+    if not text:
+        return None
+    match = RE_DASHBOARD_URL.search(text)
+    if not match:
+        return None
+    return match.group(0).rstrip(".,;)'")
 
 
 def find_repo_root(start: Optional[Path] = None) -> Path:
@@ -129,23 +145,32 @@ def load_presets(presets_path: Optional[Path] = None, repo_root: Optional[Path] 
     return out
 
 
+def _preset_choice_from_meta(pid: str, meta: Dict[str, Any]) -> Dict[str, str]:
+    return {
+        "id": str(pid),
+        "name": str(meta.get("name") or pid),
+        "race": str(meta.get("race") or ""),
+        "botType": str(meta.get("botType") or "JavaJar"),
+        "defaultPath": str(meta.get("defaultPath") or ""),
+    }
+
+
 def list_preset_choices(presets: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
+    """Return GUI preset dropdown choices — PurpleWave only.
+
+    Filters to id == \"purplewave\" (case-insensitive). If that preset is
+    missing from the loaded table, falls back to FALLBACK_PRESETS purplewave.
+    """
     data = presets or load_presets()
-    choices: List[Dict[str, str]] = []
-    for pid, meta in (data.get("presets") or {}).items():
-        if not isinstance(meta, dict):
-            continue
-        choices.append(
-            {
-                "id": str(pid),
-                "name": str(meta.get("name") or pid),
-                "race": str(meta.get("race") or ""),
-                "botType": str(meta.get("botType") or "JavaJar"),
-                "defaultPath": str(meta.get("defaultPath") or ""),
-            }
-        )
-    choices.sort(key=lambda c: c["name"].lower())
-    return choices
+    table = data.get("presets") or {}
+    if isinstance(table, dict):
+        for pid, meta in table.items():
+            if not isinstance(meta, dict):
+                continue
+            if str(pid).lower() == "purplewave":
+                return [_preset_choice_from_meta(str(pid), meta)]
+    fallback_meta = FALLBACK_PRESETS["presets"]["purplewave"]
+    return [_preset_choice_from_meta("purplewave", fallback_meta)]
 
 
 # ---------------------------------------------------------------------------
@@ -752,21 +777,43 @@ class ProcessManager:
         if job.proc.poll() is not None:
             return
         self.output.put(f"[{name}] stopping…")
-        try:
-            job.proc.terminate()
-        except OSError:
-            pass
-        try:
-            job.proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        # On Windows, taskkill /T kills the whole tree (e.g. Start-Overlay.ps1 → python.exe).
+        tree_killed = False
+        if os.name == "nt" and job.proc.pid:
             try:
-                job.proc.kill()
+                subprocess.run(
+                    ["taskkill", "/PID", str(job.proc.pid), "/T", "/F"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=max(timeout, 1.0) + 2.0,
+                    check=False,
+                )
+                tree_killed = True
+            except (OSError, subprocess.TimeoutExpired):
+                tree_killed = False
+            if tree_killed:
+                try:
+                    job.proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    tree_killed = False
+        if not tree_killed and job.proc.poll() is None:
+            try:
+                job.proc.terminate()
             except OSError:
                 pass
             try:
-                job.proc.wait(timeout=2.0)
+                job.proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                pass
+                try:
+                    job.proc.kill()
+                except OSError:
+                    pass
+                try:
+                    job.proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
         self.output.put(f"[{name}] stopped")
 
     def stop_all(self) -> None:
@@ -1111,6 +1158,8 @@ class GuiBackend:
         )
         self._demo_tick = 0
         self._config_baseline = dict(CONFIG_DEFAULTS)
+        self.dashboard_url: Optional[str] = None
+        self._dashboard_log_buf: List[str] = []
 
     def preset_choices(self) -> List[Dict[str, str]]:
         return list_preset_choices(self.presets)
@@ -1159,13 +1208,16 @@ class GuiBackend:
         return tel
 
     def get_log_lines(self, filt: str = "all", max_lines: int = 400) -> List[str]:
+        # Drain via consume_dashboard_log_lines so dashboard URL discovery still works
+        # when the UI polls logs before resolve_dashboard_url runs.
+        proc_lines = self.consume_dashboard_log_lines()
         if self.demo:
             lines = demo_log_lines(self._demo_tick)
-            lines.extend(self.processes.drain_output())
+            lines.extend(proc_lines)
             return filter_log_lines(lines, filt)[-max_lines:]
         text = read_log_tail(self.log_path)
         lines = text.splitlines() if text else []
-        lines.extend(self.processes.drain_output())
+        lines.extend(proc_lines)
         return filter_log_lines(lines, filt)[-max_lines:]
 
     def health(self) -> Dict[str, Any]:
@@ -1214,19 +1266,75 @@ class GuiBackend:
         self.processes.stop("bot")
 
     def open_dashboard(self) -> List[str]:
+        """Start the dashboard process (reuse if already running).
+
+        Does not open a browser — callers (GUI) should use
+        ``resolve_dashboard_url`` + ``webbrowser.open``.
+        """
         argv = assemble_dashboard_command(
             repo_root=self.repo_root, demo=self.demo, bridge_dir=str(self.bridge_dir)
         )
         if self.demo:
-            self.processes.output.put("[dashboard] demo — " + " ".join(argv))
+            self.dashboard_url = self.dashboard_url or DEFAULT_DASHBOARD_URL
+            self.processes.output.put(
+                f"[dashboard] demo — {self.dashboard_url} — " + " ".join(argv)
+            )
             return argv
+        if self.processes.is_running("dashboard"):
+            return argv
+        self.dashboard_url = None
         self.processes.start("dashboard", argv, cwd=self.repo_root)
         return argv
+
+    def consume_dashboard_log_lines(self) -> List[str]:
+        """Drain process output; keep dashboard lines for URL discovery + UI."""
+        fresh = self.processes.drain_output()
+        kept: List[str] = []
+        for line in fresh:
+            if "[dashboard]" in line.lower() or line.lower().startswith("dashboard"):
+                self._dashboard_log_buf.append(line)
+                url = parse_dashboard_url(line)
+                if url:
+                    self.dashboard_url = url
+            kept.append(line)
+        return kept
+
+    def resolve_dashboard_url(self, *, timeout: float = 3.0, poll: float = 0.05) -> Optional[str]:
+        """Return a known dashboard URL, waiting briefly for a log banner if needed."""
+        if self.dashboard_url:
+            return self.dashboard_url
+        if self.demo:
+            self.dashboard_url = DEFAULT_DASHBOARD_URL
+            return self.dashboard_url
+        deadline = time.time() + max(timeout, 0.0)
+        while time.time() < deadline:
+            self.consume_dashboard_log_lines()
+            if self.dashboard_url:
+                return self.dashboard_url
+            # Also scan buffered dashboard lines (in case UI drained earlier).
+            for line in self._dashboard_log_buf:
+                url = parse_dashboard_url(line)
+                if url:
+                    self.dashboard_url = url
+                    return url
+            time.sleep(poll)
+        self.consume_dashboard_log_lines()
+        if self.dashboard_url:
+            return self.dashboard_url
+        joined = "\n".join(self._dashboard_log_buf)
+        url = parse_dashboard_url(joined)
+        if url:
+            self.dashboard_url = url
+            return url
+        return None
 
     def open_overlay(self) -> List[str]:
         argv = assemble_overlay_command(
             repo_root=self.repo_root, demo=self.demo, bridge_dir=str(self.bridge_dir)
         )
+        if self.processes.is_running("overlay"):
+            self.processes.output.put("[overlay] already running")
+            return argv
         if self.demo:
             self.processes.output.put("[overlay] demo — " + " ".join(argv))
             return argv
