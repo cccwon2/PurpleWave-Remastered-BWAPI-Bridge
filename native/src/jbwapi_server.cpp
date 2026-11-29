@@ -324,9 +324,31 @@ void Server::set_pipe_wait(bool wait) {
 
 void Server::check_for_connections(FILE* log) {
   if (connected_ || !running_ || !pipe_ || pipe_ == INVALID_HANDLE_VALUE) return;
-  BOOL success = ConnectNamedPipe(pipe_, nullptr);
+  const BOOL success = ConnectNamedPipe(pipe_, nullptr);
   const DWORD err = GetLastError();
-  if (!success && err != ERROR_PIPE_CONNECTED) return;
+  // PIPE_NOWAIT (MSDN): after DisconnectNamedPipe, the *first* ConnectNamedPipe
+  // returns TRUE meaning the instance is available again — not that a client
+  // attached. Treating TRUE as connected published isConnected=true and made
+  // JBWAPI/PurpleWave skip this server on rematch (Client.connect requires
+  // !isConnected). Classic BWAPI Server::checkForConnections only arms on
+  // ERROR_PIPE_CONNECTED.
+  if (success) return;
+  if (err == ERROR_NO_DATA) {
+    // Prior client closed its handle; must DisconnectNamedPipe before accept.
+    DisconnectNamedPipe(pipe_);
+    set_pipe_wait(false);
+    update_keepalive();
+    if (log) {
+      std::fprintf(log,
+          "{\"stage\":\"jbwapi_pipe_reset\",\"revision\":\"%s\",\"reason\":\"ERROR_NO_DATA\","
+          "\"pid\":%lu,\"game_table_index\":%d}\n",
+          revision, static_cast<unsigned long>(server_pid_), game_table_index_);
+      std::fflush(log);
+    }
+    return;
+  }
+  if (err != ERROR_PIPE_CONNECTED) return;
+
   connected_ = true;
   // Keep PIPE_NOWAIT so read_frame_code can enforce client_wait_ms.
   set_pipe_wait(false);
@@ -493,10 +515,32 @@ void Server::note_match_end(bool winner, FILE* log) {
     e.v2 = 0;
   }
   data_->isInGame = true;
-  if (connected_ && !publish_frame(log)) return;
+  if (connected_) publish_frame(log);
+  // Always leave out-of-game, even if MatchEnd publish disconnected the client
+  // — otherwise rematch Snapshot/GameData still looks in-match to a reconnect.
   data_->isInGame = false;
   data_->eventCount = 0;
   if (connected_) publish_frame(log);
+}
+
+void Server::prepare_rematch(FILE* log) {
+  if (!running_) return;
+  // Disconnected: clear stale in-game flags so Client.connect / pre-game wait
+  // does not see a leftover MatchStart frame from the previous game.
+  if (!connected_ && data_) {
+    data_->isInGame = false;
+    data_->eventCount = 0;
+  }
+  update_keepalive();
+  if (!connected_) check_for_connections(log);
+  if (log) {
+    std::fprintf(log,
+        "{\"stage\":\"jbwapi_rematch_prepare\",\"revision\":\"%s\",\"connected\":%s,"
+        "\"pid\":%lu,\"game_table_index\":%d}\n",
+        revision, connected_ ? "true" : "false",
+        static_cast<unsigned long>(server_pid_), game_table_index_);
+    std::fflush(log);
+  }
 }
 
 void Server::clear_client_ingress() {

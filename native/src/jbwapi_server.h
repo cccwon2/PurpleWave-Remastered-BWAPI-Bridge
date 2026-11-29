@@ -11,10 +11,11 @@
 
 namespace jbwapi_server {
 
-// v2_rc3_sentinel_filter: regions1 shim + drop Position.None/Unknown xy that
-// would still reach Remaster 0x60/0x61 after target-pixel patch (Attack_Move
-// / unpatchable Attack_Unit / Move / RC). Observe log: jbwapi_sentinel_xy_drop.
-inline constexpr const char* revision = "jbwapi_server_v2_rc3_sentinel_filter";
+// v2_rc4_rematch: PIPE_NOWAIT accept only on ERROR_PIPE_CONNECTED (classic
+// BWAPI), ERROR_NO_DATA pipe reset, MatchEnd always leaves isInGame=false so
+// a second SCR match can reattach without restarting StarCraft.
+// Prior: v2_rc3_sentinel_filter (regions1 + Position.None xy drop).
+inline constexpr const char* revision = "jbwapi_server_v2_rc4_rematch";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,
@@ -75,9 +76,17 @@ public:
 
   // Match ended while a client may still be attached: emit MatchEnd into the
   // shared buffer (caller sets fields), then one publish_frame if connected.
+  // Always leaves isInGame=false afterward so menu/reconnect accept works.
   void note_match_end(bool winner, FILE* log);
 
+  // Between matches / on SCR frame counter reset: keepalive, clear stale
+  // in-game flags when disconnected, and non-blocking accept so a restarted
+  // PurpleWave can claim the pipe before MatchStart is published.
+  void prepare_rematch(FILE* log);
+
   // Drop client connection; game table row stays reserved for this PID.
+  // After DisconnectNamedPipe the next PIPE_NOWAIT ConnectNamedPipe returns
+  // TRUE meaning "available" — that must NOT set connected_ (see check).
   void disconnect_client(FILE* log, const char* reason);
 
   // Register bridge applicator for match-frame client commands. Menu frames
