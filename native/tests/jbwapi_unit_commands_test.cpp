@@ -208,15 +208,16 @@ int main() {
     expect(eq(b, {0x09, 1, 2, 0, 0x1b}), "carrier stop");
   }
 
-  // Unsupported Use_Tech_Position (non-Healing) must reject, not fake
+  // Unsupported Use_Tech_Position (toggle / no-order tech) must reject, not fake.
+  // EMP_Shockwave (2) IS encodable via CastEMPShockwave after the BWAPI 4.4 audit.
   {
     Cmd c;
     c.type = UCT::Use_Tech_Position;
     c.unitIndex = 0;
-    c.extra = 2;  // not Healing
+    c.extra = 32;  // Lurker_Aspect — TechType::getOrder is None
     c.x = 1;
     c.y = 1;
-    expect(encode_legacy(c).empty(), "reject unknown Use_Tech_Position");
+    expect(encode_legacy(c).empty(), "reject no-order Use_Tech_Position");
   }
 
   // Bad unit id
@@ -779,6 +780,213 @@ int main() {
     expect(!is_rate_limited_uct(UCT::Train) && !is_rate_limited_uct(UCT::Build)
             && !is_rate_limited_uct(UCT::Upgrade) && !is_rate_limited_uct(UCT::Research),
         "production UCTs not hot");
+  }
+
+  // ---- BWAPI 4.4 encode audit: one packet shape check per UnitCommandType ----
+  auto action_at = [](const std::vector<uint8_t>& b) -> uint8_t {
+    return b.size() > 4 ? b[4] : 0;
+  };
+  auto order_at = [](const std::vector<uint8_t>& b) -> uint8_t {
+    // 0x15 targeted order: select(4) + [0x15][x:2][y:2][tid:2][ttype:2][order][q]
+    return b.size() >= 4 + 11 ? b[4 + 9] : 0;
+  };
+
+  // Patrol / Hold / Follow / Return_Cargo / Repair
+  {
+    Cmd patrol{UCT::Patrol, 0, -1, 10, 20};
+    auto b = encode_legacy(patrol);
+    expect(action_at(b) == 0x15 && order_at(b) == Ord::Patrol, "patrol→0x15 Patrol");
+
+    Cmd follow{UCT::Follow, 0, 3, 10, 20};
+    expect(action_at(encode_legacy(follow)) == 0x15
+            && order_at(encode_legacy(follow)) == Ord::Follow, "follow→Follow");
+
+    Cmd ret{UCT::Return_Cargo, 1};
+    expect(eq(encode_legacy(ret), {0x09, 1, 2, 0, 0x1e, 0}), "return_cargo 0x1e");
+
+    Cmd repair{UCT::Repair, 0, 4, 1, 2};
+    expect(order_at(encode_legacy(repair)) == Ord::Repair, "repair→Repair");
+  }
+
+  // Burrow / Unburrow / Cloak / Decloak / Siege / Unsiege / Lift / Land
+  {
+    expect(eq(encode_legacy(Cmd{UCT::Burrow, 0}), {0x09, 1, 1, 0, 0x2c, 0}), "burrow");
+    expect(eq(encode_legacy(Cmd{UCT::Unburrow, 0}), {0x09, 1, 1, 0, 0x2d, 0}), "unburrow");
+    expect(eq(encode_legacy(Cmd{UCT::Cloak, 0}), {0x09, 1, 1, 0, 0x21, 0}), "cloak");
+    expect(eq(encode_legacy(Cmd{UCT::Decloak, 0}), {0x09, 1, 1, 0, 0x22, 0}), "decloak");
+    expect(eq(encode_legacy(Cmd{UCT::Siege, 0}), {0x09, 1, 1, 0, 0x26, 0}), "siege");
+    expect(eq(encode_legacy(Cmd{UCT::Unsiege, 0}), {0x09, 1, 1, 0, 0x25, 0}), "unsiege");
+    auto lift = encode_legacy(Cmd{UCT::Lift, 0});
+    expect(lift.size() == 4 + 5 && lift[4] == 0x2f, "lift 0x2f");
+    Cmd land{UCT::Land, 0, -1, 8, 9};
+    land.unitType = 106;  // Command Center
+    auto lb = encode_legacy(land);
+    expect(lb[4] == 0x0c && lb[5] == Ord::BuildingLand, "land BuildingLand");
+  }
+
+  // Load / Unload / Unload_All / Unload_All_Position
+  {
+    Cmd bunker_load{UCT::Load, 0, 5, 1, 2};
+    bunker_load.unitType = UT::Terran_Bunker;
+    expect(order_at(encode_legacy(bunker_load)) == Ord::PickupBunker, "bunker load");
+    Cmd drop_load{UCT::Load, 0, 5, 1, 2};
+    drop_load.unitType = UT::Terran_Dropship;
+    expect(order_at(encode_legacy(drop_load)) == Ord::PickupTransport, "dropship load");
+
+    Cmd unload{UCT::Unload, 0, 7};
+    expect(eq(encode_legacy(unload), {0x09, 1, 1, 0, 0x29, 8, 0}), "unload 0x29");
+
+    Cmd bunker_all{UCT::Unload_All, 0};
+    bunker_all.unitType = UT::Terran_Bunker;
+    expect(eq(encode_legacy(bunker_all), {0x09, 1, 1, 0, 0x28, 0}), "bunker unload_all");
+
+    Cmd drop_all{UCT::Unload_All_Position, 0, -1, 30, 40};
+    drop_all.unitType = UT::Terran_Dropship;
+    expect(order_at(encode_legacy(drop_all)) == Ord::MoveUnload, "unload_all_pos MoveUnload");
+  }
+
+  // Research / Upgrade / Morph / Build_Addon / Rally / Cancels / Halt
+  {
+    Cmd research{UCT::Research, 0};
+    research.extra = Tech::Stim_Packs;
+    expect(eq(encode_legacy(research), {0x09, 1, 1, 0, 0x30, 0}), "research 0x30");
+    Cmd upgrade{UCT::Upgrade, 0};
+    upgrade.extra = 16;  // U_238_Shells
+    expect(eq(encode_legacy(upgrade), {0x09, 1, 1, 0, 0x32, 16}), "upgrade 0x32");
+
+    Cmd morph{UCT::Morph, 0};
+    morph.extra = UT::Zerg_Zergling;
+    morph.unitType = UT::Zerg_Larva;
+    expect(encode_legacy(morph)[4] == 0x23, "unit morph 0x23");
+    Cmd bmorph{UCT::Morph, 0};
+    bmorph.extra = UT::Zerg_Lair;
+    bmorph.unitType = UT::Zerg_Hatchery;
+    expect(encode_legacy(bmorph)[4] == 0x35, "building morph 0x35");
+
+    Cmd addon{UCT::Build_Addon, 0, -1, 40, 50};
+    addon.extra = UT::Terran_Machine_Shop;
+    auto ab = encode_legacy(addon);
+    expect(ab[4] == 0x0c && ab[5] == Ord::PlaceAddon && ab[10] == UT::Terran_Machine_Shop,
+        "build_addon PlaceAddon");
+
+    // Build addon-type via Build UCT also uses PlaceAddon (Physics Lab was missing).
+    Cmd build_lab{UCT::Build, 0, -1, 10, 10};
+    build_lab.extra = UT::Terran_Physics_Lab;
+    build_lab.selfRace = 1;
+    expect(encode_legacy(build_lab)[5] == Ord::PlaceAddon, "build Physics Lab → PlaceAddon");
+    Cmd build_bay{UCT::Build, 0, -1, 10, 10};
+    build_bay.extra = 122;  // Engineering Bay — NOT addon
+    build_bay.selfRace = 1;
+    expect(encode_legacy(build_bay)[5] == Ord::PlaceBuilding, "build Eng Bay → PlaceBuilding");
+
+    // Nydus exit uses corrected canal id 134.
+    Cmd nydus{UCT::Build, 0, -1, 12, 14};
+    nydus.unitType = UT::Zerg_Nydus_Canal;
+    nydus.extra = UT::Zerg_Nydus_Canal;
+    expect(encode_legacy(nydus)[5] == Ord::BuildNydusExit, "nydus exit order");
+    expect(UT::Zerg_Nydus_Canal == 134, "nydus id 134");
+
+    Cmd rally_pos{UCT::Set_Rally_Position, 0, -1, 100, 200};
+    expect(order_at(encode_legacy(rally_pos)) == Ord::RallyPointTile, "rally tile");
+    Cmd rally_unit{UCT::Set_Rally_Unit, 0, 9, 1, 2};
+    expect(order_at(encode_legacy(rally_unit)) == Ord::RallyPointUnit, "rally unit");
+
+    expect(eq(encode_legacy(Cmd{UCT::Halt_Construction, 0}), {0x09, 1, 1, 0, 0x1a, 0}),
+        "halt_construction");
+    expect(eq(encode_legacy(Cmd{UCT::Cancel_Addon, 0}), {0x09, 1, 1, 0, 0x34}), "cancel_addon");
+    expect(eq(encode_legacy(Cmd{UCT::Cancel_Research, 0}), {0x09, 1, 1, 0, 0x31}), "cancel_research");
+    expect(eq(encode_legacy(Cmd{UCT::Cancel_Upgrade, 0}), {0x09, 1, 1, 0, 0x33}), "cancel_upgrade");
+    Cmd cts{UCT::Cancel_Train_Slot, 0};
+    cts.extra = 2;
+    expect(eq(encode_legacy(cts), {0x09, 1, 1, 0, 0x20, 2, 0}), "cancel_train_slot");
+    Cmd cmorph{UCT::Cancel_Morph, 0};
+    cmorph.unitType = UT::Zerg_Zergling;
+    expect(encode_legacy(cmorph)[4] == 0x19, "cancel unit morph 0x19");
+    cmorph.unitType = UT::Zerg_Hatchery;
+    expect(encode_legacy(cmorph)[4] == 0x18, "cancel building morph 0x18");
+  }
+
+  // Attack_Move Infested Terran uses corrected id 50 → Attack1.
+  {
+    Cmd c{UCT::Attack_Move, 0, -1, 5, 6};
+    c.unitType = UT::Zerg_Infested_Terran;
+    expect(UT::Zerg_Infested_Terran == 50, "infested terran id 50");
+    expect(order_at(encode_legacy(c)) == Ord::Attack1, "infested attack_move Attack1");
+  }
+
+  // Carrier / Reaver Attack_Unit special orders (Carrier id 72 already fixed).
+  {
+    Cmd car{UCT::Attack_Unit, 0, 3, 1, 2};
+    car.unitType = UT::Protoss_Carrier;
+    expect(order_at(encode_legacy(car)) == Ord::CarrierAttack, "carrier attack");
+    Cmd rev{UCT::Attack_Unit, 0, 3, 1, 2};
+    rev.unitType = UT::Protoss_Reaver;
+    expect(order_at(encode_legacy(rev)) == Ord::ReaverAttack, "reaver attack");
+  }
+
+  // Use_Tech toggles + Archon merge with corrected tech ids 23/28.
+  {
+    Cmd stim{UCT::Use_Tech, 0};
+    stim.extra = Tech::Stim_Packs;
+    expect(eq(encode_legacy(stim), {0x09, 1, 1, 0, 0x36}), "use_tech stim");
+
+    expect(Tech::Archon_Warp == 23 && Tech::Dark_Archon_Meld == 28, "archon tech ids");
+    Cmd archon{UCT::Use_Tech_Unit, 1, 2};
+    archon.extra = Tech::Archon_Warp;
+    expect(eq(encode_legacy(archon), {0x09, 2, 2, 0, 3, 0, 0x2a}), "archon warp 0x2a");
+    Cmd dark{UCT::Use_Tech_Unit, 1, 2};
+    dark.extra = Tech::Dark_Archon_Meld;
+    expect(eq(encode_legacy(dark), {0x09, 2, 2, 0, 3, 0, 0x5a}), "dark archon 0x5a");
+
+    // Wrong legacy ids 14/15 must NOT take the merge path.
+    Cmd wrong{UCT::Use_Tech_Unit, 1, 2, 10, 20};
+    wrong.extra = 14;  // Dark_Swarm — has CastDarkSwarm order, not merge
+    auto wb = encode_legacy(wrong);
+    expect(!wb.empty() && wb[0] == 0x09 && wb[1] == 1, "tech 14 is not archon select-2");
+    expect(order_at(wb) == Ord::CastDarkSwarm, "tech 14 → CastDarkSwarm");
+  }
+
+  // Use_Tech_Position / Use_Tech_Unit via tech→order table.
+  {
+    Cmd mines{UCT::Use_Tech_Position, 0, -1, 50, 60};
+    mines.extra = Tech::Spider_Mines;
+    expect(order_at(encode_legacy(mines)) == Ord::PlaceMine, "spider mines PlaceMine");
+
+    Cmd storm{UCT::Use_Tech_Position, 0, -1, 50, 60};
+    storm.extra = Tech::Psionic_Storm;
+    expect(order_at(encode_legacy(storm)) == Ord::CastPsionicStorm, "psi storm");
+
+    Cmd heal{UCT::Use_Tech_Position, 0, -1, 50, 60};
+    heal.extra = Tech::Healing;
+    expect(order_at(encode_legacy(heal)) == Ord::HealMove, "heal position HealMove");
+
+    Cmd yamato{UCT::Use_Tech_Unit, 0, 4, 10, 20};
+    yamato.extra = Tech::Yamato_Gun;
+    expect(order_at(encode_legacy(yamato)) == Ord::FireYamatoGun, "yamato unit");
+
+    Cmd lock{UCT::Use_Tech_Unit, 0, 4, 10, 20};
+    lock.extra = Tech::Lockdown;
+    expect(order_at(encode_legacy(lock)) == Ord::CastLockdown, "lockdown unit");
+
+    Cmd place_cop{UCT::Place_COP, 0, -1, 8, 9};
+    place_cop.unitType = UT::Terran_Marine;
+    expect(encode_legacy(place_cop)[5] == Ord::CTFCOP2, "place_cop");
+  }
+
+  // Cloaking tech ids not swapped.
+  {
+    expect(Tech::Cloaking_Field == 9 && Tech::Personnel_Cloaking == 10, "cloak tech ids");
+    Cmd c{UCT::Use_Tech, 0};
+    c.extra = Tech::Cloaking_Field;
+    expect(encode_legacy(c)[4] == 0x21, "cloaking_field→cloak opcode");
+  }
+
+  // Addon helper regressions.
+  {
+    expect(is_addon_type(UT::Terran_Physics_Lab), "physics lab addon");
+    expect(is_addon_type(UT::Terran_Reactor), "reactor addon");
+    expect(!is_addon_type(114) && !is_addon_type(116) && !is_addon_type(122),
+        "starport/sci/engbay not addon");
   }
 
   if (failures) {

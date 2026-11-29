@@ -1,13 +1,14 @@
 # Native JBWAPI server bridge
 
-Standalone extract of the Pluto-Remastered-v2 **JBWAPI server** path (regions1 /
-`jbwapi_server_v2_rc5_dedup_stable_fp`) for use with PurpleWave / Connection Probe.
+Standalone extract of the Pluto-Remastered-v2 **JBWAPI server** path
+(`jbwapi_server_v2_rc8_bwapi44_audit`) for use with PurpleWave / Connection Probe.
 Rematch: after `MATCH_ENDED`, pipe accept only arms on `ERROR_PIPE_CONNECTED`
 (not PIPE_NOWAIT “available” TRUE) so a second match can reattach without
 restarting SCR. Encode path dedups unit *intent* across frames (unit-target xy
 stripped; ground xy quantized to 32px), batches same-frame
-Move/Attack/RightClick into Select≤12 + Command, and maps Attack_Unit on
-Refinery/Extractor/Assimilator to RightClick (rc5_refinery_attack).
+Move/Attack/RightClick into Select≤12 + Command, maps Attack_Unit on
+Refinery/Extractor/Assimilator to RightClick, TrainFighter for
+Interceptor/Scarab, and mirrors BWAPI 4.4 ID/order tables for Use_Tech*.
 
 Source tip: Pluto commit `4ef34187fcbe09e9dc7a57f6465f459c0a34d4d4`
 (branch `cursor/jbwapi-regions1-e83e` / PR #45).

@@ -88,7 +88,8 @@ if(JBWAPI_HOST_OK)
 endif()
 
 # ---- Offline contract / related tests (no live SCR) ----
-# Four contract tests always; mock IPC is a fifth when host OK.
+# Offline tests always (region/mapclear/encode/id-tables/snapshot/layout);
+# mock IPC is an extra when host OK.
 include(CTest)
 if(BUILD_TESTING)
   # One-island region shim (hasPath / canBuildHere); header-only GameData.
@@ -110,6 +111,13 @@ if(BUILD_TESTING)
   target_include_directories(jbwapi-unit-commands-test PRIVATE "${SRC}")
   jbwapi_msvc_warnings(jbwapi-unit-commands-test)
   add_test(NAME jbwapi-unit-commands COMMAND jbwapi-unit-commands-test)
+
+  # Mirrored UCT/UT/Ord/Tech/Upgrade ids vs vendored BWAPI 4.4 headers.
+  add_executable(bwapi44-id-tables-test tests/bwapi44_id_tables_test.cpp)
+  target_include_directories(bwapi44-id-tables-test PRIVATE "${SRC}" "${BW}/include")
+  target_compile_definitions(bwapi44-id-tables-test PRIVATE NOMINMAX)
+  jbwapi_msvc_warnings(bwapi44-id-tables-test)
+  add_test(NAME bwapi44-id-tables COMMAND bwapi44-id-tables-test)
 
   # Snapshot default/external lifetime (heap GameData; no SCR).
   add_executable(snapshot-lifetime-test tests/snapshot_lifetime_test.cpp)

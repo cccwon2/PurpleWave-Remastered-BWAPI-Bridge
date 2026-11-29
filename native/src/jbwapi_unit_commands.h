@@ -66,6 +66,7 @@ enum : int {
 }
 
 // BWAPI Orders::Enum ids used as 0x15 order bytes / 0x0c raceDependant.
+// Values verified against vendor BWAPI 4.4 Order.h (contiguous Enum).
 namespace Ord {
 enum : int {
   Move = 6,
@@ -74,6 +75,7 @@ enum : int {
   AttackMove = 14,
   TowerAttack = 19,
   DroneStartBuild = 25,
+  CastInfestation = 27,
   PlaceBuilding = 30,
   PlaceProtossBuilding = 31,
   Repair = 34,
@@ -88,34 +90,65 @@ enum : int {
   Harvest1 = 79,
   PickupTransport = 94,
   PickupBunker = 95,
+  ArchonWarp = 105,
   MoveUnload = 112,
+  FireYamatoGun = 113,
+  CastLockdown = 115,
+  CastDarkSwarm = 119,
+  CastParasite = 120,
+  CastSpawnBroodlings = 121,
+  CastEMPShockwave = 122,
+  NukePaint = 126,
+  PlaceMine = 132,
+  CastRecall = 137,
+  CastScannerSweep = 139,
+  CastDefensiveMatrix = 141,
+  CastPsionicStorm = 142,
+  CastIrradiate = 143,
+  CastPlague = 144,
+  CastConsume = 145,
+  CastEnsnare = 146,
+  CastStasisField = 147,
+  CastHallucination = 148,
   Patrol = 152,
-  CTFCOP2 = 155
+  CTFCOP2 = 155,
+  MedicHeal = 176,
+  HealMove = 177,
+  CastRestoration = 180,
+  CastDisruptionWeb = 181,
+  CastMindControl = 182,
+  DarkArchonMeld = 183,
+  CastFeedback = 184,
+  CastOpticalFlare = 185,
+  CastMaelstrom = 186,
+  None = 189
 };
 }
 
 // Common BWAPI UnitTypes::Enum ids used for special cases.
+// Values verified against vendor BWAPI 4.4 UnitType.h (contiguous Enum).
 namespace UT {
 enum : int {
   Terran_Marine = 0,
   Terran_Vulture = 2,
   Terran_SCV = 7,
   Terran_Dropship = 11,
-  Terran_Bunker = 125,
+  Terran_Comsat_Station = 107,
+  Terran_Nuclear_Silo = 108,
   Terran_Refinery = 110,
-  Zerg_Extractor = 149,
-  Protoss_Assimilator = 157,
+  Terran_Control_Tower = 115,
+  Terran_Covert_Ops = 117,
+  Terran_Physics_Lab = 118,
+  Terran_Machine_Shop = 120,
+  Terran_Reactor = 121,       // BWAPI name Unused_Terran2; Addon flag set
+  Terran_Bunker = 125,
   Zerg_Larva = 35,
   Zerg_Zergling = 37,
   Zerg_Hydralisk = 38,
-  Zerg_Mutalisk = 43,
   Zerg_Overlord = 42,
-  Zerg_Infested_Terran = 40,
-  Zerg_Hatchery = 131,
-  Zerg_Lair = 132,
-  Zerg_Spire = 141,
-  Zerg_Creep_Colony = 143,
-  Zerg_Nydus_Canal = 136,
+  Zerg_Mutalisk = 43,
+  Zerg_Infested_Terran = 50,  // not 40 (Broodling)
+  Hero_Yggdrasill = 57,       // Overlord hero; not a building id
   Protoss_Probe = 64,
   Protoss_Shuttle = 69,
   Protoss_Carrier = 72,       // not 71 (Arbiter)
@@ -124,23 +157,53 @@ enum : int {
   Hero_Gantrithor = 82,       // not 73 (Interceptor)
   Protoss_Reaver = 83,
   Protoss_Scarab = 85,
-  Hero_Yggdrasill = 57,       // Overlord hero; not a building id
+  Zerg_Hatchery = 131,
+  Zerg_Lair = 132,
+  Zerg_Nydus_Canal = 134,     // not 136 (Defiler_Mound)
+  Zerg_Spire = 141,
+  Zerg_Creep_Colony = 143,
+  Zerg_Extractor = 149,
+  Protoss_Assimilator = 157,
   None = 228
 };
 }
 
-// Common TechTypes::Enum for Use_Tech (toggle techs only; others need order id).
+// Common TechTypes::Enum for Use_Tech*. Verified against TechType.h.
 namespace Tech {
 enum : int {
   Stim_Packs = 0,
-  Tank_Siege_Mode = 5,
+  Lockdown = 1,
+  EMP_Shockwave = 2,
   Spider_Mines = 3,
-  Personnel_Cloaking = 9,
-  Cloaking_Field = 10,
+  Scanner_Sweep = 4,
+  Tank_Siege_Mode = 5,
+  Defensive_Matrix = 6,
+  Irradiate = 7,
+  Yamato_Gun = 8,
+  Cloaking_Field = 9,         // not Personnel_Cloaking
+  Personnel_Cloaking = 10,    // not Cloaking_Field
   Burrowing = 11,
-  Archon_Warp = 14,
-  Dark_Archon_Meld = 15,
-  Healing = 34
+  Infestation = 12,
+  Spawn_Broodlings = 13,
+  Dark_Swarm = 14,
+  Plague = 15,
+  Consume = 16,
+  Ensnare = 17,
+  Parasite = 18,
+  Psionic_Storm = 19,
+  Hallucination = 20,
+  Recall = 21,
+  Stasis_Field = 22,
+  Archon_Warp = 23,           // not 14 (Dark_Swarm)
+  Restoration = 24,
+  Disruption_Web = 25,
+  Mind_Control = 27,
+  Dark_Archon_Meld = 28,      // not 15 (Plague)
+  Feedback = 29,
+  Optical_Flare = 30,
+  Maelstrom = 31,
+  Healing = 34,
+  Nuclear_Strike = 45
 };
 }
 
@@ -199,6 +262,7 @@ inline bool command_packet_includes_xy(int type) {
     case UCT::Right_Click_Position:
     case UCT::Right_Click_Unit:
     case UCT::Use_Tech_Position:
+    case UCT::Use_Tech_Unit:
     case UCT::Place_COP:
       return true;
     default:
@@ -434,10 +498,47 @@ inline int race_of_unit_type(int type) {
 }
 
 inline bool is_addon_type(int type) {
-  // Machine Shop, Comsat, Nuclear Silo, Control Tower, Physics Lab, Covert Ops,
-  // Reactor, Academy is NOT addon; common addons:
-  return type == 120 || type == 107 || type == 108 || type == 114 || type == 115
-      || type == 116 || type == 117 || type == 122;
+  // BWAPI UnitPrototypeFlags::Addon (vendor UnitType.cpp): Comsat, Silo,
+  // Control Tower, Covert Ops, Physics Lab, Machine Shop, Unused_Terran2
+  // (Reactor). Not Starport(114), Science Facility(116), or Engineering Bay(122).
+  return type == UT::Terran_Comsat_Station || type == UT::Terran_Nuclear_Silo
+      || type == UT::Terran_Control_Tower || type == UT::Terran_Covert_Ops
+      || type == UT::Terran_Physics_Lab || type == UT::Terran_Machine_Shop
+      || type == UT::Terran_Reactor;
+}
+
+// Mirror of TechType::getOrder() (vendor TechType.cpp techOrders[]).
+// Returns Ord::None when the tech is a toggle / merge (no 0x15 order).
+inline int tech_order(int tech) {
+  switch (tech) {
+    case Tech::Lockdown:          return Ord::CastLockdown;
+    case Tech::EMP_Shockwave:     return Ord::CastEMPShockwave;
+    case Tech::Spider_Mines:      return Ord::PlaceMine;
+    case Tech::Scanner_Sweep:     return Ord::CastScannerSweep;
+    case Tech::Defensive_Matrix:  return Ord::CastDefensiveMatrix;
+    case Tech::Irradiate:         return Ord::CastIrradiate;
+    case Tech::Yamato_Gun:        return Ord::FireYamatoGun;
+    case Tech::Infestation:       return Ord::CastInfestation;
+    case Tech::Spawn_Broodlings:  return Ord::CastSpawnBroodlings;
+    case Tech::Dark_Swarm:        return Ord::CastDarkSwarm;
+    case Tech::Plague:            return Ord::CastPlague;
+    case Tech::Consume:           return Ord::CastConsume;
+    case Tech::Ensnare:           return Ord::CastEnsnare;
+    case Tech::Parasite:          return Ord::CastParasite;
+    case Tech::Psionic_Storm:     return Ord::CastPsionicStorm;
+    case Tech::Hallucination:     return Ord::CastHallucination;
+    case Tech::Recall:            return Ord::CastRecall;
+    case Tech::Stasis_Field:      return Ord::CastStasisField;
+    case Tech::Restoration:       return Ord::CastRestoration;
+    case Tech::Disruption_Web:    return Ord::CastDisruptionWeb;
+    case Tech::Mind_Control:      return Ord::CastMindControl;
+    case Tech::Feedback:          return Ord::CastFeedback;
+    case Tech::Optical_Flare:     return Ord::CastOpticalFlare;
+    case Tech::Maelstrom:         return Ord::CastMaelstrom;
+    case Tech::Healing:           return Ord::MedicHeal;
+    case Tech::Nuclear_Strike:    return Ord::NukePaint;
+    default:                      return Ord::None;
+  }
 }
 
 inline bool is_building_type(int type) {
@@ -758,21 +859,29 @@ inline std::vector<uint8_t> encode_legacy(const Cmd& c) {
           b.push_back(0);
           break;
         default:
-          return {};  // needs tech→order table; reject rather than fake success
+          return {};  // targeted techs need Use_Tech_Position / Use_Tech_Unit
       }
       break;
     }
-    case UCT::Use_Tech_Position:
-      // Without TechType::getOrder, only Healing (HealMove) is hard-coded;
-      // other position techs must pass order in extra high bits — reject unknown.
-      if (c.extra == Tech::Healing)
-        targeted_order(b, c.x, c.y, -1, 177 /*HealMove*/, false);
-      else
-        return {};
+    case UCT::Use_Tech_Position: {
+      // Healing on ground uses HealMove (177); TechType::getOrder is MedicHeal.
+      if (c.extra == Tech::Healing) {
+        targeted_order(b, c.x, c.y, -1, Ord::HealMove, false);
+        break;
+      }
+      const int order = tech_order(c.extra);
+      if (order == Ord::None) return {};
+      targeted_order(b, c.x, c.y, -1, order, false);
       break;
-    case UCT::Use_Tech_Unit:
-      // Non-archon tech-on-unit needs tech.getOrder(); reject rather than stub.
-      return {};
+    }
+    case UCT::Use_Tech_Unit: {
+      // Archon / Dark Archon handled above (Select-2 + merge opcode).
+      if (!encodable_id(c.targetIndex)) return {};
+      const int order = tech_order(c.extra);
+      if (order == Ord::None) return {};
+      targeted_order(b, c.x, c.y, c.targetIndex, order, false);
+      break;
+    }
     case UCT::Place_COP:
       b.push_back(0x0c);
       b.push_back(static_cast<uint8_t>(Ord::CTFCOP2));

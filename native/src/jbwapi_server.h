@@ -11,11 +11,12 @@
 
 namespace jbwapi_server {
 
-// v2_rc7_train_fighter: Train→Interceptor/Scarab encodes TrainFighter 0x27
-// (not generic Train 0x1F); fix Carrier/Gantrithor/Warbringer UT ids.
+// v2_rc8_bwapi44_audit: ID-table audit vs BWAPI 4.4 (Nydus 134, Infested
+// Terran 50, Archon_Warp 23 / Dark_Archon_Meld 28, cloaking swap, addon set);
+// Use_Tech_Position/Unit via tech→order table; TrainFighter retained from rc7.
 // Retains rc6 APM rate-limit, rc5 rematch_mapclear, stable-fp fingerprints,
 // Select≤12 batch, refinery RightClick, rematch pipe reconnect.
-inline constexpr const char* revision = "jbwapi_server_v2_rc7_train_fighter";
+inline constexpr const char* revision = "jbwapi_server_v2_rc8_bwapi44_audit";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,
