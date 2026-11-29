@@ -28,10 +28,14 @@ class PresetTests(unittest.TestCase):
             data = gb.load_presets(presets_path=root / "missing.json", repo_root=root)
             self.assertTrue(data["_fallback"])
             self.assertIn("purplewave", data["presets"])
+            self.assertIn("stardust", data["presets"])
+            self.assertIn("bananabrain", data["presets"])
             choices = gb.list_preset_choices(data)
-            self.assertEqual(len(choices), 1)
-            self.assertEqual(choices[0]["id"].lower(), "purplewave")
+            self.assertEqual(len(choices), 3)
+            self.assertEqual([c["id"].lower() for c in choices], list(gb.GUI_PRESET_IDS))
             self.assertEqual(choices[0]["name"], "PurpleWave")
+            self.assertEqual(choices[1]["name"], "Stardust")
+            self.assertEqual(choices[2]["name"], "BananaBrain")
 
     def test_load_from_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -55,14 +59,15 @@ class PresetTests(unittest.TestCase):
             )
             data = gb.load_presets(presets_path=path, repo_root=root)
             self.assertFalse(data["_fallback"])
-            # GUI choices are PurpleWave-only; krasi0-only JSON → FALLBACK purplewave.
+            # krasi0-only JSON → GUI fills PurpleWave/Stardust/BananaBrain from FALLBACK.
             choices = gb.list_preset_choices(data)
-            self.assertEqual(len(choices), 1)
-            self.assertEqual(choices[0]["id"].lower(), "purplewave")
-            self.assertEqual(choices[0]["name"], "PurpleWave")
+            self.assertEqual(len(choices), 3)
+            self.assertEqual([c["id"].lower() for c in choices], list(gb.GUI_PRESET_IDS))
             self.assertEqual(choices[0]["botType"], "JavaJar")
+            self.assertEqual(choices[1]["botType"], "NativeExe")
+            self.assertEqual(choices[2]["botType"], "NativeExe")
 
-    def test_preset_choices_only_purplewave(self) -> None:
+    def test_preset_choices_gui_trio(self) -> None:
         data = {
             "schemaVersion": 1,
             "presets": {
@@ -70,6 +75,16 @@ class PresetTests(unittest.TestCase):
                     "name": "PurpleWave",
                     "botType": "JavaJar",
                     "defaultPath": r"C:\Bots\PW\PurpleWave.jar",
+                },
+                "stardust": {
+                    "name": "Stardust",
+                    "botType": "NativeExe",
+                    "defaultPath": r"native\build-win32\Release\bwapi-dll-host.exe",
+                },
+                "bananabrain": {
+                    "name": "BananaBrain",
+                    "botType": "NativeExe",
+                    "defaultPath": r"native\build-win32\Release\bwapi-dll-host.exe",
                 },
                 "krasi0": {
                     "name": "krasi0",
@@ -81,9 +96,11 @@ class PresetTests(unittest.TestCase):
             "_fallback": False,
         }
         choices = gb.list_preset_choices(data)
-        self.assertEqual(len(choices), 1)
-        self.assertEqual(choices[0]["id"].lower(), "purplewave")
+        self.assertEqual(len(choices), 3)
+        self.assertEqual([c["id"].lower() for c in choices], list(gb.GUI_PRESET_IDS))
         self.assertEqual(choices[0]["name"], "PurpleWave")
+        self.assertEqual(choices[1]["name"], "Stardust")
+        self.assertEqual(choices[2]["name"], "BananaBrain")
 
         with tempfile.TemporaryDirectory() as tmp:
             be_root = Path(tmp)
@@ -92,8 +109,10 @@ class PresetTests(unittest.TestCase):
             be = gb.GuiBackend(repo_root=be_root, demo=True)
             be.presets = data
             ui = be.preset_choices()
-            self.assertEqual(len(ui), 1)
+            self.assertEqual(len(ui), 3)
             self.assertEqual(ui[0]["id"].lower(), "purplewave")
+            self.assertEqual(ui[1]["id"].lower(), "stardust")
+            self.assertEqual(ui[2]["id"].lower(), "bananabrain")
 
 
 class BridgeIniTests(unittest.TestCase):
@@ -223,6 +242,28 @@ class CommandAssemblyTests(unittest.TestCase):
                             "defaultPath": r"C:\Bots\PW\PurpleWave.jar",
                             "javaArgs": ["-Xmx1024m", "-Dpurplewave.jbwapi.sync=true"],
                         },
+                        "stardust": {
+                            "name": "Stardust",
+                            "botType": "NativeExe",
+                            "defaultPath": r"native\build-win32\Release\bwapi-dll-host.exe",
+                            "exeArgs": [
+                                "--dll",
+                                r"C:\Bots\Stardust\Stardust.dll",
+                                "--cwd",
+                                r"C:\Bots\Stardust",
+                            ],
+                        },
+                        "bananabrain": {
+                            "name": "BananaBrain",
+                            "botType": "NativeExe",
+                            "defaultPath": r"native\build-win32\Release\bwapi-dll-host.exe",
+                            "exeArgs": [
+                                "--dll",
+                                r"C:\Bots\BananaBrain\BananaBrain.dll",
+                                "--cwd",
+                                r"C:\Bots\BananaBrain",
+                            ],
+                        },
                         "krasi0": {
                             "name": "krasi0",
                             "botType": "NativeExe",
@@ -291,6 +332,30 @@ class CommandAssemblyTests(unittest.TestCase):
         self.assertEqual(argv.count("-ExeArgs"), 1)
         exe_idx = argv.index("-ExeArgs")
         self.assertEqual(argv[exe_idx + 1], "--quiet,--flag-b")
+
+    def test_assemble_dll_host_stardust(self) -> None:
+        presets = gb.load_presets(
+            presets_path=self.root / "tools" / "bot-presets" / "presets.json",
+            repo_root=self.root,
+        )
+        opts = gb.LaunchOptions(preset_id="stardust", bot_path="")
+        argv = gb.assemble_remaster_bot_command(
+            opts, repo_root=self.root, presets=presets
+        )
+        self.assertIn("NativeExe", argv)
+        self.assertIn("-ExePath", argv)
+        exe_idx = argv.index("-ExePath")
+        self.assertTrue(
+            argv[exe_idx + 1].endswith("bwapi-dll-host.exe"),
+            argv[exe_idx + 1],
+        )
+        self.assertTrue(Path(argv[exe_idx + 1]).is_absolute(), argv[exe_idx + 1])
+        self.assertEqual(argv.count("-ExeArgs"), 1)
+        args_idx = argv.index("-ExeArgs")
+        self.assertEqual(
+            argv[args_idx + 1],
+            r"--dll,C:\Bots\Stardust\Stardust.dll,--cwd,C:\Bots\Stardust",
+        )
 
     def test_assemble_side_tools(self) -> None:
         dash = gb.assemble_dashboard_command(

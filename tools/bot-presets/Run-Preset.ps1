@@ -349,6 +349,12 @@ if ($botType -notin @("JavaJar", "NativeExe")) {
 }
 
 $resolvedBotPath = if ($BotPath) { $BotPath } else { $defaultPath }
+# Relative host/exe paths (e.g. native\build-win32\Release\bwapi-dll-host.exe) resolve from repo root.
+# Keep Windows drive paths (C:\...) intact when running DryRun on Linux CI.
+$isWinDrive = [bool]($resolvedBotPath -match '^[A-Za-z]:[\\/]')
+if ($resolvedBotPath -and -not $isWinDrive -and -not [System.IO.Path]::IsPathRooted($resolvedBotPath)) {
+    $resolvedBotPath = Join-Path $resolvedRepo $resolvedBotPath
+}
 $startBotScript = Resolve-StartBotScript -Override $TestStartBotScript -RepoRootPath $resolvedRepo
 $isDry = [bool]$DryRun
 

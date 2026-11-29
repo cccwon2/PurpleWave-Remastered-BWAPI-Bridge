@@ -84,7 +84,14 @@ if(JBWAPI_HOST_OK)
   target_link_libraries(scr-loader PRIVATE bcrypt)
   jbwapi_msvc_warnings(scr-loader)
 
-  install(TARGETS jbwapi-scr scr-loader RUNTIME DESTINATION bin)
+  # Shared AIModule DLL client host (Stardust / BananaBrain / any BWAPI 4.4 DLL).
+  add_executable(bwapi-dll-host src/bwapi_dll_host.cpp)
+  target_compile_definitions(bwapi-dll-host PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(bwapi-dll-host PRIVATE bwapi_client)
+  jbwapi_msvc_warnings(bwapi-dll-host)
+  set_target_properties(bwapi-dll-host PROPERTIES OUTPUT_NAME "bwapi-dll-host")
+
+  install(TARGETS jbwapi-scr scr-loader bwapi-dll-host RUNTIME DESTINATION bin)
 endif()
 
 # ---- Offline contract / related tests (no live SCR) ----

@@ -74,7 +74,10 @@ Requires a Python build with `tkinter` (Windows embeds usually include it).
 | Config Save | Writes `[pluto]` keys in `BridgeDir\bridge.ini` (memory-only in `--demo`) |
 | Environment check | PowerShell 7+, Java path/bitness, SCR path, `pluto-scr.dll`, leftover processes |
 
-Presets load from `tools/bot-presets/presets.json` when present; otherwise a built-in PurpleWave fallback is used.
+Presets load from `tools/bot-presets/presets.json` when present. The Launch dropdown shows
+**PurpleWave**, **Stardust**, and **BananaBrain** (other JSON presets stay available to
+`tools/bot-presets/Run-Preset.ps1`). Missing ids fall back to built-in stubs. Stardust /
+BananaBrain use `bwapi-dll-host.exe --dll … --cwd …`.
 
 ## Tests
 
