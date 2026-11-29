@@ -75,7 +75,7 @@ class LoadReplayOrderTests(unittest.TestCase):
 class CompareTests(unittest.TestCase):
     def setUp(self) -> None:
         self.replay = rl.load_screp_json_file(FIX / "sample_screp.json")
-        log_text = (FIX / "sample_bridge.log").read_text(encoding="utf-8")
+        log_text = (FIX / "sample_bridge.jsonl").read_text(encoding="utf-8")
         self.bridge = cmp.parse_bridge_events(log_text)
 
     def test_bridge_parse(self) -> None:
@@ -110,7 +110,7 @@ class CompareTests(unittest.TestCase):
             self.bridge,
             compared,
             replay_path=str(FIX / "sample_screp.json"),
-            log_path=str(FIX / "sample_bridge.log"),
+            log_path=str(FIX / "sample_bridge.jsonl"),
         )
         with tempfile.TemporaryDirectory() as td:
             md, js = cmp.write_reports(report, Path(td), "fixture")
@@ -132,7 +132,7 @@ class CompareTests(unittest.TestCase):
                     "--rep",
                     str(FIX / "sample_screp.json"),
                     "--log",
-                    str(FIX / "sample_bridge.log"),
+                    str(FIX / "sample_bridge.jsonl"),
                     "--out-dir",
                     td,
                     "--name",
