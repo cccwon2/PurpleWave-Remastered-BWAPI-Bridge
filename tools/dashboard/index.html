@@ -19,6 +19,7 @@
       --apm: #58a6ff;
       --dedup: #d2a8ff;
       --rate: #ffa657;
+      --latency: #7ee787;
     }
     * { box-sizing: border-box; }
     body {
@@ -33,7 +34,7 @@
       flex-wrap: wrap;
       align-items: baseline;
       gap: 0.75rem 1.5rem;
-      padding: 1.25rem 1.5rem 0.75rem;
+      padding: 1.25rem 1.5rem 0.5rem;
       border-bottom: 1px solid var(--border);
     }
     header h1 {
@@ -54,6 +55,29 @@
     .pill.demo { border-color: var(--warn); color: var(--warn); }
     .pill.ok { border-color: var(--good); color: var(--good); }
     .pill.miss { border-color: var(--bad); color: var(--bad); }
+    #alertBanner {
+      display: none;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      padding: 0.55rem 1.5rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      background: #1a1510;
+    }
+    #alertBanner.visible { display: flex; }
+    .alert-badge {
+      display: inline-flex;
+      flex-direction: column;
+      gap: 0.1rem;
+      padding: 0.35rem 0.7rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      font-size: 0.78rem;
+      max-width: 28rem;
+    }
+    .alert-badge.warn { border-color: var(--warn); background: #2a2110; }
+    .alert-badge.bad { border-color: var(--bad); background: #2a1515; }
+    .alert-badge .label { font-weight: 600; }
+    .alert-badge .detail { color: var(--muted); font-size: 0.72rem; }
     main {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -77,7 +101,7 @@
       margin: 0 0 0.75rem;
       flex-wrap: wrap;
     }
-    .tabs button {
+    .tabs button, .feed-controls button, .config-actions button {
       background: transparent;
       border: 1px solid var(--border);
       color: var(--muted);
@@ -86,9 +110,18 @@
       cursor: pointer;
       font-size: 0.8rem;
     }
-    .tabs button.active {
+    .tabs button.active, .feed-controls button.active {
       color: var(--text);
       border-color: var(--accent);
+      background: #1a2332;
+    }
+    .feed-controls button.paused {
+      border-color: var(--warn);
+      color: var(--warn);
+    }
+    .config-actions button.primary {
+      border-color: var(--accent);
+      color: var(--text);
       background: #1a2332;
     }
     .tab-pane { display: none; }
@@ -172,6 +205,72 @@
       color: var(--muted);
       font-size: 0.75rem;
     }
+    .feed-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      margin-bottom: 0.65rem;
+      align-items: center;
+    }
+    .event-list {
+      max-height: 260px;
+      overflow: auto;
+      font-size: 0.78rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .event-row {
+      display: grid;
+      grid-template-columns: 4.5rem 3.2rem 1fr;
+      gap: 0.4rem;
+      padding: 0.28rem 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .event-row .kind-prod { color: var(--good); }
+    .event-row .kind-error { color: var(--bad); }
+    .event-row .kind-info { color: var(--muted); }
+    .config-form {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.75rem 1rem;
+    }
+    @media (max-width: 700px) {
+      .config-form { grid-template-columns: 1fr; }
+    }
+    .config-form label {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .config-form label span.ini {
+      font-size: 0.7rem;
+      opacity: 0.85;
+    }
+    .config-form input[type="number"],
+    .config-form select {
+      background: #0d1117;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 4px;
+      padding: 0.35rem 0.5rem;
+      font-size: 0.85rem;
+    }
+    .config-form .check {
+      flex-direction: row;
+      align-items: center;
+      gap: 0.5rem;
+      margin-top: 1.4rem;
+    }
+    .config-actions {
+      grid-column: 1 / -1;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+      margin-top: 0.25rem;
+    }
+    #configStatus { color: var(--muted); font-size: 0.75rem; }
   </style>
 </head>
 <body>
@@ -181,6 +280,7 @@
     <span id="revMeta" class="meta"></span>
     <span id="genMeta" class="meta"></span>
   </header>
+  <div id="alertBanner" aria-live="polite"></div>
   <main>
     <section class="panel" id="panelApm">
       <h2>Live bridge APM</h2>
@@ -213,6 +313,66 @@
       <h2>Match history</h2>
       <p class="sub"><span id="winSummary">—</span></p>
       <div id="historyTable"></div>
+    </section>
+
+    <section class="panel" id="panelEvents">
+      <h2>Live event feed</h2>
+      <p class="sub">Last 50 from <code>bridge.log</code> · filter + pause</p>
+      <div class="feed-controls" id="feedControls">
+        <button type="button" data-filter="all" class="active">all</button>
+        <button type="button" data-filter="prod">prod</button>
+        <button type="button" data-filter="error">error</button>
+        <button type="button" id="pauseFeed">pause</button>
+      </div>
+      <div id="eventList" class="event-list"></div>
+    </section>
+
+    <section class="panel" id="panelLatency">
+      <h2>Latency (ms)</h2>
+      <p class="sub">From <code>latency_ms</code> when present · <span id="latencyMeta">—</span></p>
+      <div class="stat-row" id="latencyStats">
+        <div class="stat"><strong id="latP50">—</strong><span>p50</span></div>
+        <div class="stat"><strong id="latP95">—</strong><span>p95</span></div>
+        <div class="stat"><strong id="latMax">—</strong><span>max</span></div>
+      </div>
+      <canvas id="latencyChart" width="640" height="180"></canvas>
+      <div id="latencyEmpty" class="empty" hidden>No <code>latency_ms</code> samples in log window</div>
+    </section>
+
+    <section class="panel wide" id="panelConfig">
+      <h2>Bridge config</h2>
+      <p class="sub">API names shown; written to <code>bridge.ini</code> <code>[pluto]</code> keys · <span id="configPathMeta">—</span></p>
+      <div class="config-form" id="configForm">
+        <label>
+          hot_command_rate_limit_frames
+          <span class="ini">→ hot_rate_limit_frames</span>
+          <input type="number" id="cfgHot" min="0" step="1" />
+        </label>
+        <label>
+          dedup_window_frames
+          <span class="ini">→ dedup_window_frames</span>
+          <input type="number" id="cfgDedup" min="0" step="1" />
+        </label>
+        <label>
+          log_verbose
+          <span class="ini">→ log_verbosity (0–2)</span>
+          <select id="cfgVerbose">
+            <option value="0">0 — summary</option>
+            <option value="1">1 — +stage detail</option>
+            <option value="2">2 — +per-command</option>
+          </select>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="cfgPause" />
+          pause_bot_commands
+          <span class="ini">→ pause_bot_commands</span>
+        </label>
+        <div class="config-actions">
+          <button type="button" class="primary" id="cfgSave">Save</button>
+          <button type="button" id="cfgReload">Reload</button>
+          <span id="configStatus"></span>
+        </div>
+      </div>
     </section>
 
     <section class="panel wide" id="panelReplay">
@@ -251,6 +411,9 @@
   <script>
 (function () {
   const POLL_MS = 2000;
+  let feedFilter = "all";
+  let feedPaused = false;
+  let lastEvents = [];
 
   function $(id) { return document.getElementById(id); }
 
@@ -380,6 +543,120 @@
     host.innerHTML = head + body + "</tbody></table>";
   }
 
+  function renderAlerts(alerts) {
+    const banner = $("alertBanner");
+    const list = alerts || [];
+    if (!list.length) {
+      banner.className = "";
+      banner.innerHTML = "";
+      return;
+    }
+    banner.className = "visible";
+    banner.innerHTML = list.map(a => {
+      const level = a.level === "bad" ? "bad" : "warn";
+      return (
+        '<div class="alert-badge ' + level + '">' +
+          '<span class="label">' + escapeHtml(a.label || a.id) + '</span>' +
+          '<span class="detail">' + escapeHtml(a.detail || "") + '</span>' +
+        '</div>'
+      );
+    }).join("");
+  }
+
+  function renderEvents(events) {
+    if (!feedPaused) {
+      lastEvents = events || [];
+    }
+    const host = $("eventList");
+    let rows = lastEvents.slice().reverse();
+    if (feedFilter !== "all") {
+      rows = rows.filter(e => e.kind === feedFilter);
+    }
+    if (!rows.length) {
+      host.innerHTML = '<div class="empty">No events' +
+        (feedPaused ? " (paused)" : "") + "</div>";
+      return;
+    }
+    host.innerHTML = rows.map(e => {
+      const kind = e.kind || "info";
+      return (
+        '<div class="event-row">' +
+          "<div>f" + (e.frame != null ? e.frame : "—") + "</div>" +
+          '<div class="kind-' + kind + '">' + escapeHtml(kind) + "</div>" +
+          "<div>" + escapeHtml(e.summary || e.stage || "") + "</div>" +
+        "</div>"
+      );
+    }).join("");
+  }
+
+  function renderLatency(latency) {
+    const empty = $("latencyEmpty");
+    const chart = $("latencyChart");
+    const stats = $("latencyStats");
+    if (!latency || !latency.series || !latency.series.length) {
+      empty.hidden = false;
+      chart.hidden = true;
+      stats.style.display = "none";
+      $("latencyMeta").textContent = "no samples";
+      $("latP50").textContent = "—";
+      $("latP95").textContent = "—";
+      $("latMax").textContent = "—";
+      return;
+    }
+    empty.hidden = true;
+    chart.hidden = false;
+    stats.style.display = "";
+    $("latencyMeta").textContent = latency.count + " samples";
+    $("latP50").textContent = latency.p50;
+    $("latP95").textContent = latency.p95;
+    $("latMax").textContent = latency.max;
+    drawLineChart(chart, latency.series, ["latency_ms"], ["#7ee787"]);
+  }
+
+  function applyConfig(cfg) {
+    $("cfgHot").value = cfg.hot_command_rate_limit_frames;
+    $("cfgDedup").value = cfg.dedup_window_frames;
+    $("cfgVerbose").value = String(cfg.log_verbose);
+    $("cfgPause").checked = !!cfg.pause_bot_commands;
+    $("configPathMeta").textContent =
+      (cfg.config_path || "—") +
+      (cfg.missing ? " (missing → defaults)" : "") +
+      (cfg.demo ? " · in-memory demo" : "");
+  }
+
+  async function loadConfig() {
+    try {
+      const res = await fetch("/api/config", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      applyConfig(await res.json());
+      $("configStatus").textContent = "loaded";
+    } catch (err) {
+      $("configStatus").textContent = String(err.message || err);
+    }
+  }
+
+  async function saveConfig() {
+    const body = {
+      hot_command_rate_limit_frames: Number($("cfgHot").value),
+      dedup_window_frames: Number($("cfgDedup").value),
+      log_verbose: Number($("cfgVerbose").value),
+      pause_bot_commands: !!$("cfgPause").checked,
+    };
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      applyConfig(data);
+      $("configStatus").textContent = "saved";
+    } catch (err) {
+      $("configStatus").textContent = String(err.message || err);
+    }
+  }
+
   function renderReplay(s) {
     const missing = !!s.replay_missing || !s.replay;
     $("replayEmpty").hidden = !missing;
@@ -466,6 +743,8 @@
       " · replay: " + (s.replay_path || "—") +
       (s.replay_missing ? " (missing)" : "");
 
+    renderAlerts(s.alerts || []);
+
     $("apmCurrent").textContent = (s.apm && s.apm.current != null) ? s.apm.current : "—";
     $("maxFrame").textContent = s.max_frame != null ? s.max_frame : "—";
     drawLineChart($("apmChart"), (s.apm && s.apm.series) || [], ["apm"], ["#58a6ff"]);
@@ -484,6 +763,8 @@
     );
 
     renderHistory(s.history || {});
+    renderEvents(s.events || []);
+    renderLatency(s.latency);
     renderReplay(s);
   }
 
@@ -499,6 +780,28 @@
     });
   });
 
+  document.getElementById("feedControls").addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button");
+    if (!btn) return;
+    if (btn.id === "pauseFeed") {
+      feedPaused = !feedPaused;
+      btn.classList.toggle("paused", feedPaused);
+      btn.textContent = feedPaused ? "resume" : "pause";
+      renderEvents(lastEvents);
+      return;
+    }
+    const filter = btn.getAttribute("data-filter");
+    if (!filter) return;
+    feedFilter = filter;
+    document.querySelectorAll("#feedControls button[data-filter]").forEach(b => {
+      b.classList.toggle("active", b === btn);
+    });
+    renderEvents(lastEvents);
+  });
+
+  $("cfgSave").addEventListener("click", saveConfig);
+  $("cfgReload").addEventListener("click", loadConfig);
+
   async function poll() {
     try {
       const res = await fetch("/api/snapshot", { cache: "no-store" });
@@ -511,6 +814,7 @@
     }
   }
 
+  loadConfig();
   poll();
   setInterval(poll, POLL_MS);
   window.addEventListener("resize", () => { /* next poll redraws */ });
