@@ -175,6 +175,12 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(jbwapi-layout-test)
   add_test(NAME jbwapi-gamedata-layout COMMAND jbwapi-layout-test)
 
+  # Session admission: One on One / Top vs Bottom / multiplayer / team flags.
+  add_executable(session-admission-test tests/session_admission_test.cpp)
+  target_include_directories(session-admission-test PRIVATE "${SRC}")
+  jbwapi_msvc_warnings(session-admission-test)
+  add_test(NAME session-admission COMMAND session-admission-test)
+
   if(JBWAPI_HOST_OK)
     # MOCK IPC (named pipes); Windows MSVC Win32 only.
     add_executable(jbwapi-server-mock-test tests/jbwapi_server_mock_test.cpp src/jbwapi_server.cpp)

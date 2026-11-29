@@ -36,10 +36,11 @@ inline unsigned session_opponent_count(const Session& s) {
 inline const char* session_rejection(const Session& s,bool allow_multiplayer,bool challenge=false,bool team=false) {
   if(s.replay)return "replay";
   if(s.self>=8)return "local_observer";
-  // Team mode admits allied Melee and Top vs Bottom lobbies with 2-8
-  // participants; Pluto may share a side with human or computer allies.
-  // One on One (4) is a two-player Melee variant and is accepted wherever Melee is.
-  if(s.game_type!=2 && s.game_type!=4 && !(team && s.game_type==15) && !(challenge && (s.game_type==3 || s.game_type==15)))
+  // Melee (2), One on One (4), and Top vs Bottom (15) are admitted by default.
+  // Team mode widens Melee/TvB to allied 2-8 participant lobbies; challenge
+  // additionally admits Free For All (3). Outside team/challenge, TvB still
+  // requires exactly two participants and no local allies (1v1 LAN path).
+  if(s.game_type!=2 && s.game_type!=4 && s.game_type!=15 && !(challenge && s.game_type==3))
     return "unsupported_game_type";
   if(s.players[s.self]!=2)return "local_slot_not_player";
   unsigned participants=0,computers=0;
