@@ -267,6 +267,17 @@ Assert-True ($header -match 'AutoAttachDelaySeconds') "Script exposes AutoAttach
 Assert-True ($header -match 'MainWindowHandle') "Script polls MainWindowHandle for auto-attach"
 Assert-True ($header -match 'Wait-ForStarCraftWindowReady' -or $header -match 'Wait-ForAutoAttachReady') `
     "Script defines window-ready wait helper"
+Assert-True ($header -match 'WaitForExit' -or $header -match 'must block until its java') `
+    "Start script documents blocking Run-Remaster / java wait"
+
+# --- Vendor Run-Remaster.ps1 must block on java + refuse duplicate jar ---
+$runRemaster = Join-Path $repoRoot "docs/purplewave-remaster/Run-Remaster.ps1"
+Assert-True (Test-Path -LiteralPath $runRemaster) "Vendor Run-Remaster.ps1 present"
+$rr = Get-Content -LiteralPath $runRemaster -Raw
+Assert-True ($rr -match 'WaitForExit') "Run-Remaster waits for java (WaitForExit)"
+Assert-True ($rr -match 'Refusing duplicate start') "Run-Remaster refuses duplicate jar java"
+Assert-True ($rr -match 'exit 10' -or $rr -match 'exit\s+10') "Run-Remaster duplicate guard exits 10"
+Assert-True ($rr -match 'CancelKeyPress') "Run-Remaster handles Ctrl+C while waiting"
 
 if ($failed -gt 0) {
     Write-Host "$failed Start-PurpleWaveRemaster smoke test(s) failed" -ForegroundColor Red

@@ -12,6 +12,11 @@
   JRE successfully for read-only connect — for full AI, prefer 32-bit JDK 8 first;
   if only 64-bit is available, try it and record the result (do not invent PASS).
 
+  Runs Java synchronously: waits until the JVM exits and propagates its exit code.
+  Fire-and-forget Start breaks the rematch loop in Start-PurpleWaveRemaster.ps1
+  (many clients fight for bwapi_pipe → "all pipe instances busy"). Refuses to start
+  if another java.exe is already running this jar.
+
 .PARAMETER JavaPath
   Absolute path to java.exe (prefer 32-bit JDK/JRE 8).
 
@@ -49,12 +54,49 @@ if (-not (Test-Path -LiteralPath $GameWorkingDirectory)) {
   throw "Game working directory missing: $GameWorkingDirectory"
 }
 
+$JarPath = (Resolve-Path -LiteralPath $JarPath).Path
+$jarLeaf = [System.IO.Path]::GetFileName($JarPath)
+
+function Get-JavaProcessesRunningJar {
+  param([string]$JarFullPath, [string]$JarFileName)
+  # Prefer CIM command line (Windows). Match full path or leaf so operator -JarPath variants still hit.
+  $hits = [System.Collections.Generic.List[object]]::new()
+  try {
+    $procs = Get-CimInstance -ClassName Win32_Process -Filter "Name = 'java.exe'" -ErrorAction SilentlyContinue
+  }
+  catch {
+    $procs = $null
+  }
+  if ($null -eq $procs) { return @() }
+  foreach ($p in @($procs)) {
+    $cmd = $p.CommandLine
+    if (-not $cmd) { continue }
+    $cmdNorm = $cmd.Replace('/', '\')
+    $fullNorm = $JarFullPath.Replace('/', '\')
+    if ($cmdNorm.IndexOf($fullNorm, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+        $cmdNorm.IndexOf($JarFileName, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+      $hits.Add($p) | Out-Null
+    }
+  }
+  return @($hits)
+}
+
 # Create standard BWAPI bot data dirs under the SCR workdir (non-destructive mkdir).
 foreach ($rel in @('bwapi-data\AI', 'bwapi-data\read', 'bwapi-data\write')) {
   $dir = Join-Path $GameWorkingDirectory $rel
   if (-not (Test-Path -LiteralPath $dir)) {
     New-Item -ItemType Directory -Path $dir | Out-Null
   }
+}
+
+# Guard: one PurpleWave jar client at a time (named pipe bwapi_pipe_<pid> is single-client).
+$already = @(Get-JavaProcessesRunningJar -JarFullPath $JarPath -JarFileName $jarLeaf)
+if ($already.Count -gt 0) {
+  $summary = ($already | ForEach-Object { "PID=$($_.ProcessId)" }) -join ', '
+  [Console]::Error.WriteLine(
+    "Refusing duplicate start: java.exe already running jar '$jarLeaf' ($summary). " +
+    "Stop that process (or wait for match end) before starting another — otherwise clients fight for bwapi_pipe.")
+  exit 10
 }
 
 $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -81,6 +123,60 @@ Write-Host "  cwd:  $GameWorkingDirectory"
 if ($ServerProcessId -gt 0) { Write-Host "  pin:  bwapi.serverProcessId=$ServerProcessId" }
 Write-Host "  Keep this jar_sha256 for retests; do not swap the validated JAR mid-triage."
 
+# Blocking wait: rematch loop in Start-PurpleWaveRemaster.ps1 must not continue until this JVM exits.
 $proc = [System.Diagnostics.Process]::Start($psi)
-Write-Host "PurpleWave PID $($proc.Id)"
-exit 0
+if ($null -eq $proc) {
+  throw "Failed to start java process for $JarPath"
+}
+Write-Host "PurpleWave PID $($proc.Id); waiting until java exits (blocking)..."
+
+$script:userCancel = $false
+$cancelHandler = $null
+try {
+  $cancelHandler = [ConsoleCancelEventHandler] {
+    param($sender, $e)
+    $e.Cancel = $true
+    $script:userCancel = $true
+    [Console]::Error.WriteLine("")
+    [Console]::Error.WriteLine("Ctrl+C: stopping PurpleWave java PID=$($proc.Id)...")
+    try {
+      if (-not $proc.HasExited) { $proc.Kill() }
+    }
+    catch { }
+  }
+  [Console]::CancelKeyPress += $cancelHandler
+}
+catch {
+  $cancelHandler = $null
+}
+
+try {
+  $proc.WaitForExit()
+}
+finally {
+  if ($null -ne $cancelHandler) {
+    try { [Console]::CancelKeyPress -= $cancelHandler } catch { }
+  }
+  if (-not $proc.HasExited) {
+    try {
+      $proc.Kill()
+      $null = $proc.WaitForExit(5000)
+    }
+    catch { }
+  }
+}
+
+if ($script:userCancel) {
+  Write-Host "PurpleWave stopped by Ctrl+C (PID=$($proc.Id))."
+  exit 0
+}
+
+$exitCode = 0
+if ($proc.HasExited) {
+  $exitCode = $proc.ExitCode
+}
+else {
+  $exitCode = 1
+}
+Write-Host "PurpleWave java exited code=$exitCode (PID=$($proc.Id))"
+exit $exitCode
