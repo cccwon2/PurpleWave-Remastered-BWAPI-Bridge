@@ -41,6 +41,7 @@ bool speed_changed = false;
 bool unsupported_session_reported = false;
 bool allow_multiplayer = false;
 unsigned submitted_packets = 0;
+jbwapi_cmds::CommandDeduper command_deduper;
 DWORD game_thread = 0;
 int speed_ms = 0;
 std::array<uint32_t, 7> saved_speed{}, saved_alt_speed{};
@@ -98,6 +99,7 @@ void finish_match(const char* reason = "unspecified") {
         jbwapi_server::revision, reason, won ? "true" : "false");
   }
   restore_speed();
+  command_deduper.reset();
   std::fprintf(log_file, "{\"stage\":\"match_end\",\"frame\":%d,\"winner\":%s,\"packets_submitted\":%u}\n",
       last_frame, won ? "true" : "false", submitted_packets);
   std::fflush(log_file);
@@ -259,7 +261,8 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
   }
 
   std::vector<uint8_t> legacy;
-  const auto enc = jbwapi_cmds::encode_batch(cmds.data(), static_cast<int>(cmds.size()), legacy);
+  const auto enc = jbwapi_cmds::encode_batch(cmds.data(), static_cast<int>(cmds.size()), legacy,
+      &command_deduper, d->frameCount);
   unsigned submitted = 0;
   unsigned translate_rejects = 0;
   if (!legacy.empty()) {
@@ -290,10 +293,10 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
         "{\"stage\":\"jbwapi_unit_commands_result\",\"revision\":\"%s\",\"frame\":%d,"
         "\"ingress\":%d,\"encoded\":%d,\"rejected\":%d,\"unsupported\":%d,"
         "\"packets_submitted\":%u,\"translate_rejects\":%u,\"coords_patched\":%u,"
-        "\"sentinel_filtered\":%d}\n",
+        "\"sentinel_filtered\":%d,\"deduped\":%d,\"select_groups\":%d,\"dedup_window\":%d}\n",
         jbwapi_server::revision, d->frameCount, d->unitCommandCount,
         enc.encoded, enc.rejected, enc.unsupported, submitted, translate_rejects, coords_patched,
-        enc.sentinel_filtered);
+        enc.sentinel_filtered, enc.deduped, enc.select_groups, command_deduper.window_frames);
     std::fflush(log);
   }
 }
@@ -311,6 +314,7 @@ void update_frame() {
     last_frame = -1;
     match_ended = false;
     submitted_packets = 0;
+    command_deduper.reset();
     // Rematch in the same SCR process: reset pipe accept / game-table
     // discoverability so PurpleWave can reattach before MatchStart.
     if (jbwapi_server_mode && external_server.running())

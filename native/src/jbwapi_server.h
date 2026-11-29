@@ -11,11 +11,10 @@
 
 namespace jbwapi_server {
 
-// v2_rc4_rematch: PIPE_NOWAIT accept only on ERROR_PIPE_CONNECTED (classic
-// BWAPI), ERROR_NO_DATA pipe reset, MatchEnd always leaves isInGame=false so
-// a second SCR match can reattach without restarting StarCraft.
-// Prior: v2_rc3_sentinel_filter (regions1 + Position.None xy drop).
-inline constexpr const char* revision = "jbwapi_server_v2_rc4_rematch";
+// v2_rc4_cmd_dedup_batch: frame dedup of identical unit actions + Select≤12
+// batching for Move/AttackMove/AttackUnit/RightClick (native encode path).
+// Rematch pipe reconnect (rc4) retained; Probe Java untouched.
+inline constexpr const char* revision = "jbwapi_server_v2_rc4_cmd_dedup_batch";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,

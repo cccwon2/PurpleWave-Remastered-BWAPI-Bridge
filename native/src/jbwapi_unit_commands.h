@@ -7,6 +7,8 @@
 // opening/encode.h. Type-dependent special cases (Carrier/Reaver/Train morph)
 // use optional unitType / targetType from GameData.units[].type.
 #include <cstdint>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace jbwapi_cmds {
@@ -229,6 +231,73 @@ inline void select_two(std::vector<uint8_t>& b, int a, int b_id) {
   put16(b, a + 1);
   put16(b, b_id + 1);
 }
+
+// Classic / Remaster selection cap (legacy 0x09..0x0b count byte ≤ 12).
+inline constexpr int kMaxSelectGroup = 12;
+
+inline void select_n(std::vector<uint8_t>& b, const int* unit_ids, int n) {
+  if (n <= 0 || n > kMaxSelectGroup || !unit_ids) return;
+  b.push_back(0x09);
+  b.push_back(static_cast<uint8_t>(n));
+  for (int i = 0; i < n; ++i) put16(b, unit_ids[i] + 1);
+}
+
+// Move / AttackMove / AttackUnit / RightClick — safe to share one Select+Command.
+inline bool is_batchable_command(int type) {
+  switch (type) {
+    case UCT::Move:
+    case UCT::Attack_Move:
+    case UCT::Attack_Unit:
+    case UCT::Right_Click_Position:
+    case UCT::Right_Click_Unit:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Split Select prefix (0x09..0x0b) from encode_legacy output → action bytes only.
+inline bool split_select_action(const std::vector<uint8_t>& legacy, std::vector<uint8_t>& action,
+                                int& select_count) {
+  action.clear();
+  select_count = 0;
+  if (legacy.size() < 2 || legacy[0] < 0x09 || legacy[0] > 0x0b) return false;
+  select_count = legacy[1];
+  if (select_count < 1 || select_count > kMaxSelectGroup) return false;
+  const size_t prefix = 2 + static_cast<size_t>(select_count) * 2;
+  if (legacy.size() < prefix) return false;
+  action.assign(legacy.begin() + prefix, legacy.end());
+  return !action.empty();
+}
+
+// Drop identical action bytes for the same unit within the last N frames.
+// Default N=12 (~0.5s at 24 fps): kills every-frame re-issue spam without
+// blocking intentional retargets (different action) or slow refreshes.
+inline constexpr int kDefaultDedupFrames = 12;
+
+struct CommandDeduper {
+  int window_frames = kDefaultDedupFrames;
+  struct Entry {
+    int frame = -1;
+    std::vector<uint8_t> action;
+  };
+  std::unordered_map<int, Entry> by_unit;
+
+  void reset() { by_unit.clear(); }
+
+  bool should_drop(int unit_index, int frame, const std::vector<uint8_t>& action) const {
+    if (window_frames <= 0 || action.empty()) return false;
+    const auto it = by_unit.find(unit_index);
+    if (it == by_unit.end()) return false;
+    if (it->second.action != action) return false;
+    const int dt = frame - it->second.frame;
+    return dt >= 0 && dt < window_frames;
+  }
+
+  void remember(int unit_index, int frame, const std::vector<uint8_t>& action) {
+    by_unit[unit_index] = Entry{frame, action};
+  }
+};
 
 inline int build_order_byte(int race) {
   if (race == 0) return Ord::DroneStartBuild;
@@ -587,28 +656,111 @@ struct EncodeResult {
   int rejected = 0;
   int unsupported = 0;
   int sentinel_filtered = 0;
+  int deduped = 0;
+  int select_groups = 0;  // Select+Command pairs written (batched or solo)
 };
 
 // Encode a batch. Appends to `out_bytes` as a concatenated legacy stream
-// suitable for translate_commands(). Counts outcomes for logging.
-inline EncodeResult encode_batch(const Cmd* cmds, int count, std::vector<uint8_t>& out_bytes) {
+// suitable for translate_commands().
+//
+// Dedup (optional): when `deduper` is set, identical action bytes for the same
+// unit within the last N frames are dropped (see CommandDeduper).
+//
+// Batch: same-frame Move / Attack_Move / Attack_Unit / Right_Click_* that share
+// identical action bytes are grouped into Select(n≤12)+Command. Other commands
+// stay Select(1)+Command (or Select(2) for Archon merge via encode_legacy).
+inline EncodeResult encode_batch(const Cmd* cmds, int count, std::vector<uint8_t>& out_bytes,
+                                 CommandDeduper* deduper = nullptr, int frame = 0) {
   EncodeResult r;
+  if (!cmds || count <= 0) return r;
+
+  struct Item {
+    int unit_index = -1;
+    int type = UCT::None;
+    std::vector<uint8_t> action;
+    std::vector<uint8_t> legacy;  // non-batchable: full encode_legacy bytes
+    bool batchable = false;
+  };
+  std::vector<Item> kept;
+  kept.reserve(static_cast<size_t>(count));
+
   for (int i = 0; i < count; ++i) {
-    if (should_filter_sentinel_xy(cmds[i])) {
+    const Cmd& c = cmds[i];
+    if (should_filter_sentinel_xy(c)) {
       ++r.sentinel_filtered;
       continue;
     }
-    auto bytes = encode_legacy(cmds[i]);
-    if (bytes.empty()) {
-      if (cmds[i].type == UCT::Use_Tech_Unit || cmds[i].type == UCT::Use_Tech_Position
-          || cmds[i].type == UCT::Use_Tech)
+    auto legacy = encode_legacy(c);
+    if (legacy.empty()) {
+      if (c.type == UCT::Use_Tech_Unit || c.type == UCT::Use_Tech_Position || c.type == UCT::Use_Tech)
         ++r.unsupported;
       else
         ++r.rejected;
       continue;
     }
-    out_bytes.insert(out_bytes.end(), bytes.begin(), bytes.end());
-    ++r.encoded;
+
+    std::vector<uint8_t> action;
+    int select_count = 0;
+    const bool split_ok = split_select_action(legacy, action, select_count);
+    // Fingerprint for dedup: action bytes when Select-prefixed; else full packet.
+    const std::vector<uint8_t>& fp = split_ok ? action : legacy;
+    if (deduper && deduper->should_drop(c.unitIndex, frame, fp)) {
+      ++r.deduped;
+      continue;
+    }
+    // Claim unit+action immediately so duplicate rows in the same ingress
+    // (and later frames inside the window) are dropped before Select emit.
+    if (deduper) deduper->remember(c.unitIndex, frame, fp);
+
+    Item item;
+    item.unit_index = c.unitIndex;
+    item.type = c.type;
+    item.batchable = is_batchable_command(c.type) && split_ok && select_count == 1;
+    if (item.batchable) {
+      item.action = std::move(action);
+    } else {
+      item.legacy = std::move(legacy);
+      if (split_ok) item.action = std::move(action);
+      else item.action = item.legacy;
+    }
+    kept.push_back(std::move(item));
+  }
+
+  std::vector<char> used(kept.size(), 0);
+  for (size_t i = 0; i < kept.size(); ++i) {
+    if (used[i]) continue;
+    Item& head = kept[i];
+
+    if (!head.batchable) {
+      out_bytes.insert(out_bytes.end(), head.legacy.begin(), head.legacy.end());
+      ++r.select_groups;
+      ++r.encoded;
+      used[i] = 1;
+      continue;
+    }
+
+    // Gather same action among remaining batchable cmds (stable order).
+    std::vector<int> units;
+    units.reserve(8);
+    auto take = [&](size_t idx) {
+      used[idx] = 1;
+      units.push_back(kept[idx].unit_index);
+    };
+    take(i);
+    for (size_t j = i + 1; j < kept.size(); ++j) {
+      if (used[j] || !kept[j].batchable) continue;
+      if (kept[j].action != head.action) continue;
+      take(j);
+    }
+
+    const int n_units = static_cast<int>(units.size());
+    for (int off = 0; off < n_units; off += kMaxSelectGroup) {
+      const int chunk = n_units - off < kMaxSelectGroup ? n_units - off : kMaxSelectGroup;
+      select_n(out_bytes, units.data() + off, chunk);
+      out_bytes.insert(out_bytes.end(), head.action.begin(), head.action.end());
+      ++r.select_groups;
+      r.encoded += chunk;
+    }
   }
   return r;
 }
