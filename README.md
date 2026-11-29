@@ -100,6 +100,25 @@ pwsh -NoProfile -File scripts\Export-MatchReport.ps1 `
 
 `-SkipMatchReport`로 런처 자동 리포트를 끌 수 있습니다.
 
+### 매치 시리즈 (벤치마크)
+
+`scripts/Run-MatchSeries.ps1`은 기본 시나리오 **PurpleWave (Protoss) vs Computer (Terran)** 으로 N경기를 연속 실행합니다. 경기마다 `Start-RemasterBot.ps1`(`-SingleMatch`) → `Export-MatchReport.ps1`을 호출하고, 크래시/타임아웃 시 클라이언트 프로세스를 정리한 뒤 다음 경기로 이어갑니다. 종료·Ctrl+C 시 `reports/series_<timestamp>.md` + `.json`에 W/L/incomplete, 평균 시간, 평균/최대 bridge APM, 평균 dedup 비율, 경기별 표를 남깁니다.
+
+```powershell
+# 기본 5경기, MaxGameMinutes=45
+pwsh -NoProfile -File scripts\Run-MatchSeries.ps1 -Force
+
+# 시리즈 이름·경기 수 지정
+pwsh -NoProfile -File scripts\Run-MatchSeries.ps1 -Games 5 -SeriesName 'pw-vs-terran' -Force
+
+# 오프라인 집계 (SCR 없이 fixture bridge.log)
+pwsh -NoProfile -File scripts\Run-MatchSeries.ps1 -WhatIf -Games 2 -SeriesName mock-series `
+  -MockBridgeLogs 'src\test\powershell\fixtures\sample-bridge.log.txt;src\test\powershell\fixtures\sample-bridge-loss.log.txt'
+```
+
+
+의존: `Start-RemasterBot.ps1` / `Export-MatchReport.ps1` (generic launcher PR).
+
 - [로컬 네이티브 재빌드](docs/local-native-rebuild.md): pull → 빌드 → 원클릭 → `bridge.log`
 - [Windows 실환경 가이드](docs/windows-real-env-guide.md): 환경 준비와 운영 체크리스트
 - [호환성 감사](docs/compatibility-audit.md): 지원 범위와 제약 검토
@@ -213,6 +232,6 @@ pwsh -File src/test/powershell/StartRemasterBot.Tests.ps1
 pwsh -File src/test/powershell/ExportMatchReport.Tests.ps1
 ```
 
-`Harden.Tests.ps1`은 supervisor·인수 전달·시간 초과 회귀를 MOCK 환경에서 확인합니다. `StartPurpleWaveRemaster.Tests.ps1` / `StartRemasterBot.Tests.ps1`은 원클릭 런처의 오프라인 MOCK(StarCraft 미설치·SkipAttach·JavaJar/NativeExe·Run-Remaster 동기화 등)입니다. `ExportMatchReport.Tests.ps1`은 샘플 `bridge.log` 파서·리포트 출력 검사입니다. 게임 없는 Windows CI는 `.github/workflows/windows-probe.yml`에 있습니다.
+`Harden.Tests.ps1`은 supervisor·인수 전달·시간 초과 회귀를 MOCK 환경에서 확인합니다. `StartPurpleWaveRemaster.Tests.ps1` / `StartRemasterBot.Tests.ps1`은 원클릭 런처의 오프라인 MOCK(StarCraft 미설치·SkipAttach·JavaJar/NativeExe·Run-Remaster 동기화 등)입니다. `ExportMatchReport.Tests.ps1`은 샘플 `bridge.log` 파서·리포트 출력 검사입니다. `RunMatchSeries.Tests.ps1`은 시리즈 런너 구문 검사와 `-WhatIf`/mock-log 집계입니다. 게임 없는 Windows CI는 `.github/workflows/windows-probe.yml`에 있습니다.
 
 빌드 성공, MOCK·오프라인 테스트 PASS, Probe 실데이터 수신, PurpleWave 실게임 동작, 경기 종료 검증은 서로 다른 단계입니다. 한 단계의 성공을 전체 호환성 PASS로 확대 해석하지 마세요.
