@@ -11,3 +11,4 @@ logs/
 out/
 native/build/
 native/build-win32/
+reports/

@@ -64,17 +64,45 @@ Get-Content .\native\build-win32\Release\bridge.log -Tail 40
 
 ### 원클릭 Remaster 실행 (Windows)
 
-`scripts/Start-PurpleWaveRemaster.ps1`이 SCR 확인·필요 시 자동 시작(`StarCraft.exe -launch`), 네이티브 브리지 attach, PurpleWave 클라이언트 기동을 이어서 수행합니다. Battle.net 런처는 사용하지 않습니다.
+범용 런처는 `scripts/Start-RemasterBot.ps1`입니다. BWAPI 4.4 클라이언트라면 **Java JAR**(`-BotType JavaJar`) 또는 **네이티브 EXE**(`-BotType NativeExe`)로 SCR 확인·자동 시작(`StarCraft.exe -launch`), 네이티브 브리지 attach, 봇 기동, 경기 종료 시 리포트를 이어서 수행합니다. Battle.net 런처는 사용하지 않습니다.
 
 ```powershell
+# PurpleWave (호환 래퍼 — 내부에서 Start-RemasterBot -BotType JavaJar 호출)
 pwsh -NoProfile -File scripts\Start-PurpleWaveRemaster.ps1 -Force
+
+# 임의의 Java BWAPI 봇
+pwsh -NoProfile -File scripts\Start-RemasterBot.ps1 -BotType JavaJar `
+  -JarPath 'C:\Bots\Monster\Monster.jar' -Force
+
+# 네이티브 BWAPI 봇 (krasi0 / Monster / Simplicity 등)
+pwsh -NoProfile -File scripts\Start-RemasterBot.ps1 -BotType NativeExe `
+  -ExePath 'C:\Bots\krasi0\krasi0.exe' -Force
 ```
 
-기본값: `GameWorkingDirectory=C:\Program Files (x86)\StarCraft\x86`, `PurpleWaveDir=C:\Games\PurpleWave`, `BridgeDir=native\build-win32\Release`(없으면 저장소에서 최신 `pluto-scr.dll` 검색). SCR을 띄운 뒤(또는 이미 실행 중이면) `StarCraft.exe` + `MainWindowHandle -ne 0`이 될 때까지 대기한 다음 `-AutoAttachDelaySeconds`(기본 8초) 후 자동 attach합니다. Enter는 필요 없습니다. 예전처럼 메뉴에서 Enter를 누르려면 `-WaitForEnter`. 남은 `java`(이전 Probe/PW)는 `-Force`로 종료하고, 없으면 경고 후 종료합니다. `-SkipAttach`는 브리지 생략(테스트·수동 attach 후).
+`Start-PurpleWaveRemaster.ps1`은 호환 래퍼입니다. `scripts/Run-Remaster.ps1`(또는 `docs/purplewave-remaster/Run-Remaster.ps1`)을 `PurpleWaveDir\scripts\`로 **자동 동기화**하므로 수동 `Copy-Item`이 필요 없습니다.
+
+기본값: `GameWorkingDirectory=C:\Program Files (x86)\StarCraft\x86`, PurpleWave 래퍼의 `PurpleWaveDir=C:\Games\PurpleWave`, `BridgeDir=native\build-win32\Release`(없으면 저장소에서 최신 `pluto-scr.dll` 검색). SCR을 띄운 뒤(또는 이미 실행 중이면) `StarCraft.exe` + `MainWindowHandle -ne 0`이 될 때까지 대기한 다음 `-AutoAttachDelaySeconds`(기본 8초) 후 자동 attach합니다. Enter는 필요 없습니다. 예전처럼 메뉴에서 Enter를 누르려면 `-WaitForEnter`. 남은 클라이언트 프로세스(`java` 또는 EXE 이름)는 `-Force`로 종료하고, 없으면 경고 후 종료합니다. `-SkipAttach`는 브리지 생략(테스트·수동 attach 후).
+
+### 매치 리포트
+
+봇이 종료될 때마다(리매치 루프 포함) `scripts/Export-MatchReport.ps1`이 `bridge.log`를 파싱해 다음을 갱신합니다.
+
+- `reports/match_<timestamp>.md` — 봇 이름, 시간, 승패(알 수 있으면), bridge APM 추정, top opcodes, dedup/rate-limit 비율
+- `reports/history.csv` — 동일 요약의 append-only 이력
+
+수동 실행:
+
+```powershell
+pwsh -NoProfile -File scripts\Export-MatchReport.ps1 `
+  -BridgeLog .\native\build-win32\Release\bridge.log `
+  -BotName PurpleWave
+```
+
+`-SkipMatchReport`로 런처 자동 리포트를 끌 수 있습니다.
 
 - [로컬 네이티브 재빌드](docs/local-native-rebuild.md): pull → 빌드 → 원클릭 → `bridge.log`
 - [Windows 실환경 가이드](docs/windows-real-env-guide.md): 환경 준비와 운영 체크리스트
-- [호환성 감사](docs/compatibility-audit.md):): 지원 범위와 제약 검토
+- [호환성 감사](docs/compatibility-audit.md): 지원 범위와 제약 검토
 - [브리지 후보 검토](docs/bridge-selection.md): 브리지 선택 배경
 - [Probe 검증 기록](docs/first-probe-results.md): 연결 진단 결과
 
@@ -181,8 +209,10 @@ mvn verify
 pwsh -File src/test/powershell/Harden.Tests.ps1
 pwsh -File src/test/powershell/ScriptSmoke.Tests.ps1
 pwsh -File src/test/powershell/StartPurpleWaveRemaster.Tests.ps1
+pwsh -File src/test/powershell/StartRemasterBot.Tests.ps1
+pwsh -File src/test/powershell/ExportMatchReport.Tests.ps1
 ```
 
-`Harden.Tests.ps1`은 supervisor·인수 전달·시간 초과 회귀를 MOCK 환경에서 확인합니다. `StartPurpleWaveRemaster.Tests.ps1`은 원클릭 런처의 오프라인 MOCK(StarCraft 미설치·SkipAttach 등)입니다. 게임 없는 Windows CI는 `.github/workflows/windows-probe.yml`에 있습니다.
+`Harden.Tests.ps1`은 supervisor·인수 전달·시간 초과 회귀를 MOCK 환경에서 확인합니다. `StartPurpleWaveRemaster.Tests.ps1` / `StartRemasterBot.Tests.ps1`은 원클릭 런처의 오프라인 MOCK(StarCraft 미설치·SkipAttach·JavaJar/NativeExe·Run-Remaster 동기화 등)입니다. `ExportMatchReport.Tests.ps1`은 샘플 `bridge.log` 파서·리포트 출력 검사입니다. 게임 없는 Windows CI는 `.github/workflows/windows-probe.yml`에 있습니다.
 
 빌드 성공, MOCK·오프라인 테스트 PASS, Probe 실데이터 수신, PurpleWave 실게임 동작, 경기 종료 검증은 서로 다른 단계입니다. 한 단계의 성공을 전체 호환성 PASS로 확대 해석하지 마세요.

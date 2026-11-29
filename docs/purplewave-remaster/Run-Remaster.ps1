@@ -44,12 +44,28 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$repoRoot = Split-Path -Parent $PSScriptRoot
+$scriptParent = Split-Path -Parent $PSScriptRoot
 if (-not $JarPath) {
-  $JarPath = Join-Path $repoRoot 'target\PurpleWave-1.0.jar'
+  # Prefer a PurpleWave checkout jar; this helper may live under the bridge
+  # repo scripts/ or under PurpleWaveDir\scripts after auto-sync.
+  $candidates = @(
+    (Join-Path $scriptParent 'target\PurpleWave-1.0.jar'),
+    'C:\Games\PurpleWave\target\PurpleWave-1.0.jar'
+  )
+  if ($env:PURPLEWAVE_DIR) {
+    $candidates = @(Join-Path $env:PURPLEWAVE_DIR 'target\PurpleWave-1.0.jar') + $candidates
+  }
+  foreach ($c in $candidates) {
+    if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) {
+      $JarPath = $c
+      break
+    }
+  }
 }
 if (-not (Test-Path -LiteralPath $JavaPath)) { throw "Java not found: $JavaPath" }
-if (-not (Test-Path -LiteralPath $JarPath)) { throw "JAR not found: $JarPath (run mvn package first)" }
+if (-not $JarPath -or -not (Test-Path -LiteralPath $JarPath)) {
+  throw "JAR not found: $JarPath (pass -JarPath or place PurpleWave-1.0.jar under target/)"
+}
 if (-not (Test-Path -LiteralPath $GameWorkingDirectory)) {
   throw "Game working directory missing: $GameWorkingDirectory"
 }

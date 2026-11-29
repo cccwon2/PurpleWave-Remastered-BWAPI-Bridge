@@ -1,0 +1,16 @@
+{"stage":"initializing","pid":100,"mode":"jbwapi_server","jbwapi_server":true}
+{"stage":"jbwapi_server_started","revision":"jbwapi_server_v2_rc6_apm_rate_limit","pid":100}
+{"stage":"jbwapi_client_connected","revision":"jbwapi_server_v2_rc6_apm_rate_limit","pid":100}
+{"frame":0,"delta":1,"map_width":128,"map_height":128,"self":0,"race":2,"minerals":50,"initial_units":9,"events":1,"packets_submitted":0,"jbwapi_server":true}
+{"stage":"jbwapi_unit_commands_result","revision":"jbwapi_server_v2_rc6_apm_rate_limit","frame":16,"ingress":10,"encoded":4,"rejected":0,"unsupported":0,"packets_submitted":6,"translate_rejects":0,"coords_patched":0,"sentinel_filtered":0,"deduped":4,"rate_limited":2,"select_groups":2,"dedup_window":48,"hot_rate_limit":24}
+{"command_frame":16,"queued_frame":16,"source":"jbwapi_client","packet_hex":"6301cf2c0000","submitted":true}
+{"command_frame":16,"queued_frame":16,"source":"jbwapi_client","packet_hex":"1f4000","submitted":true}
+{"command_frame":25,"queued_frame":25,"source":"jbwapi_client","packet_hex":"6301cb2c0000","submitted":true}
+{"command_frame":25,"queued_frame":25,"source":"jbwapi_client","packet_hex":"60a00ff00ee82c0000b00000","submitted":true}
+{"command_frame":25,"queued_frame":25,"source":"jbwapi_client","packet_hex":"6301cc2c0000","submitted":true}
+{"command_frame":25,"queued_frame":25,"source":"jbwapi_client","packet_hex":"60a00fb00ee62c0000b00000","submitted":true}
+{"command_frame":30,"queued_frame":30,"source":"jbwapi_client","packet_hex":"614f0fcf0e00000000e4002800","submitted":true}
+{"stage":"jbwapi_unit_commands_result","revision":"jbwapi_server_v2_rc6_apm_rate_limit","frame":48,"ingress":20,"encoded":8,"rejected":0,"unsupported":0,"packets_submitted":12,"translate_rejects":0,"coords_patched":4,"sentinel_filtered":0,"deduped":8,"rate_limited":4,"select_groups":4,"dedup_window":48,"hot_rate_limit":24}
+{"frame":1440,"delta":1,"map_width":128,"map_height":128,"self":0,"race":2,"minerals":200,"initial_units":9,"events":1,"packets_submitted":18,"jbwapi_server":true}
+{"stage":"jbwapi_match_end_published","revision":"jbwapi_server_v2_rc6_apm_rate_limit","reason":"unspecified","winner":true}
+{"stage":"match_end","frame":1440,"winner":true,"packets_submitted":18}
