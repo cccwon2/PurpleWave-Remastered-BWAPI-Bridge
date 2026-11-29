@@ -49,6 +49,19 @@ StarCraft: Remastered
 
 전체 AI 실행 경로는 [PurpleWave AI 명령 경로](docs/purplewave-ai-command-path.md)를 참고하세요. Pluto의 `jbwapi_server_v2`를 통한 독점 AI 명령 경로를 다루며, 아래 Probe 실행 명령과는 별도입니다.
 
+### 로컬 네이티브 브리지 재빌드 (Windows)
+
+`git pull` → `Build-NativeBridge.ps1` → `Start-PurpleWaveRemaster.ps1` → `bridge.log` 확인. Java Probe는 건드리지 않습니다. cmake가 PATH에 없어도 VS 번들 또는 `C:\Program Files\CMake\bin\cmake.exe`를 찾습니다.
+
+```powershell
+git pull
+pwsh -NoProfile -File scripts\Build-NativeBridge.ps1
+pwsh -NoProfile -File scripts\Start-PurpleWaveRemaster.ps1 -Force
+Get-Content .\native\build-win32\Release\bridge.log -Tail 40
+```
+
+상세: [로컬 네이티브 재빌드](docs/local-native-rebuild.md). 산출물: `native\build-win32\Release\pluto-scr.dll`. `bridge.log`는 DLL과 같은 폴더에 기록됩니다.
+
 ### 원클릭 Remaster 실행 (Windows)
 
 `scripts/Start-PurpleWaveRemaster.ps1`이 SCR 확인·필요 시 자동 시작(`StarCraft.exe -launch`), 네이티브 브리지 attach, PurpleWave 클라이언트 기동을 이어서 수행합니다. Battle.net 런처는 사용하지 않습니다.
@@ -59,6 +72,7 @@ pwsh -NoProfile -File scripts\Start-PurpleWaveRemaster.ps1 -Force
 
 기본값: `GameWorkingDirectory=C:\Program Files (x86)\StarCraft\x86`, `PurpleWaveDir=C:\Games\PurpleWave`, `BridgeDir=native\build-win32\Release`(없으면 저장소에서 최신 `pluto-scr.dll` 검색). 이미 `StarCraft`가 떠 있으면 자동 시작/메뉴 Enter 대기를 건너뜁니다. 남은 `java`(이전 Probe/PW)는 `-Force`로 종료하고, 없으면 경고 후 종료합니다. `-SkipAttach`는 브리지 생략(테스트·수동 attach 후).
 
+- [로컬 네이티브 재빌드](docs/local-native-rebuild.md): pull → 빌드 → 원클릭 → `bridge.log`
 - [Windows 실환경 가이드](docs/windows-real-env-guide.md): 환경 준비와 운영 체크리스트
 - [호환성 감사](docs/compatibility-audit.md):): 지원 범위와 제약 검토
 - [브리지 후보 검토](docs/bridge-selection.md): 브리지 선택 배경

@@ -32,6 +32,14 @@ worker send/control, AIModule load/run, localized UI messaging library.
 pwsh -NoProfile -File scripts/Build-NativeBridge.ps1
 ```
 
+`Build-NativeBridge.ps1` resolves cmake in order: `PATH` → VS-bundled CMake →
+`C:\Program Files\CMake\bin\cmake.exe`, then builds Release under
+`native/build-win32` (`pluto-scr.dll`). Use `-ResolveToolsOnly` to print the
+resolved cmake/ctest paths without building. Does not build the Java Probe.
+
+Full local loop (pull → build → launcher → `bridge.log`): see
+[docs/local-native-rebuild.md](../docs/local-native-rebuild.md).
+
 Equivalent manual steps:
 
 ```powershell
