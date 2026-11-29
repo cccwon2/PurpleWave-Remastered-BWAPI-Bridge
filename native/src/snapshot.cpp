@@ -1,4 +1,5 @@
 #include "snapshot.h"
+#include "snapshot_convert.h"
 #include "scr_profile_13515_x86.h"
 #include "scr_layout.h"
 #include "worker_timing.h"
@@ -151,6 +152,7 @@ bool Snapshot::update(bool first) {
   }
   if (first) data->initialUnitCount=static_cast<int>(entries.size());
   else event(BWAPI::EventType::MatchFrame,0);
+  update_bullets();
   return true;
 }
 void Snapshot::update_players(uint32_t g) {
@@ -195,12 +197,19 @@ void Snapshot::update_players(uint32_t g) {
       p.visibleUnitCount[type]=p.allUnitCount[type];
       p.isUnitAvailable[type]=read<uint8_t>(g+G::unit_availability+i*228+type)!=0;
     }
+    // Memory holds SC(24)+BW(20)=44 research bits; Nuclear_Strike is special.
     for(unsigned tech=0;tech<44;++tech) {
       auto offset=tech<24 ? G::tech_level_sc+i*24+tech:G::tech_level_bw+i*20+tech-24;
       auto available=tech<24 ? G::tech_availability_sc+i*24+tech:G::tech_availability_bw+i*20+tech-24;
       p.hasResearched[tech]=read<uint8_t>(g+offset)!=0; p.isResearchAvailable[tech]=read<uint8_t>(g+available)!=0;
       p.isResearching[tech]=(read<uint8_t>(g+G::tech_in_progress+i*6+tech/8) & (1u<<(tech%8)))!=0;
+      // BWAPI PlayerImpl: whatResearches()==None ⇒ always researched.
+      if (snapshot_convert::tech_always_researched(static_cast<int>(tech)))
+        p.hasResearched[tech]=true;
     }
+    // BWAPI: Nuclear_Strike mirrors Nuclear Missile unit availability.
+    p.hasResearched[BWAPI::TechTypes::Enum::Nuclear_Strike]=
+        p.isUnitAvailable[BWAPI::UnitTypes::Enum::Terran_Nuclear_Missile]!=0;
     for(unsigned upgrade=0;upgrade<61;++upgrade) {
       auto level=upgrade<46 ? G::upgrade_level_sc+i*46+upgrade:G::upgrade_level_bw+i*15+upgrade-46;
       auto limit=upgrade<46 ? G::upgrade_limit_sc+i*46+upgrade:G::upgrade_limit_bw+i*15+upgrade-46;
@@ -275,10 +284,14 @@ void Snapshot::update_unit(int id) {
   d.player=team_view::presented_owner(byte(U::player),ally_slots,ally_as_neutral); d.type=word(U::unit_id);
   if(d.type>=176 && d.type<=178) d.type=BWAPI::UnitTypes::Resource_Mineral_Field;
   BWAPI::UnitType type(d.type);
-  d.positionX=word(40); d.positionY=word(42); d.hitPoints=(read<int32_t>(p+8)+255)/256;
-  d.lastHitPoints=old.hitPoints; d.shields=(ptr(U::shields)+255)/256;
+  d.positionX=word(40); d.positionY=word(42);
+  d.hitPoints=snapshot_convert::ceil256(read<int32_t>(p+8));
+  d.lastHitPoints=old.hitPoints;
+  // BWAPI: shields only meaningful when maxShields>0; ceil(shieldPoints/256).
+  d.shields=type.maxShields()>0 ? snapshot_convert::ceil256(static_cast<int>(ptr(U::shields))) : 0;
   d.exists=true; d.isCompleted=(flags&1)!=0;
   d.isBurrowed=(flags&0x10)!=0; d.isCloaked=(flags&0x200)!=0 && !d.isBurrowed;
+  // RequiresDetection (0x100): own units always detected; else detection bitmask.
   d.isDetected=d.player==data->self || !(flags&0x100) || (ptr(U::detection_status)&(1u<<data->self));
   for(int i=0;i<8;++i) d.isVisible[i]=d.player==i || ((visibility&(1u<<i))!=0);
   d.angle=((int(byte(33))-64+256)%256)*3.14159265358979323846/128.0;
@@ -286,7 +299,18 @@ void Snapshot::update_unit(int id) {
   d.order=byte(U::order); d.secondaryOrder=byte(U::secondary_order);
   d.target=relation(20); d.targetPositionX=word(16); d.targetPositionY=word(18);
   d.orderTarget=relation(U::order_target+4); d.orderTargetPositionX=word(U::order_target); d.orderTargetPositionY=word(U::order_target+2);
-  d.buildUnit=relation(236); d.addon=type.isBuilding()?relation(192):-1;
+  d.buildUnit=relation(236);
+  // Addon: BWAPI prefers currentBuildUnit when it is an addon, else building.addon.
+  d.addon=-1;
+  if(type.isBuilding()) {
+    const auto try_addon=[&](uint32_t raw){
+      if(!raw) return;
+      const auto bt=BWAPI::UnitType(read<uint16_t>(raw+U::unit_id));
+      if(bt.isAddon()) d.addon=known_id(raw);
+    };
+    try_addon(ptr(236));
+    if(d.addon<0) try_addon(ptr(192));
+  }
   d.nydusExit=d.type==BWAPI::UnitTypes::Zerg_Nydus_Canal?relation(208):-1;
   d.transport=(flags&0x60)?relation(U::related):-1;
   d.hatchery=d.type==BWAPI::UnitTypes::Zerg_Larva?relation(U::related):-1;
@@ -308,7 +332,13 @@ void Snapshot::update_unit(int id) {
   d.isBeingGathered=type.isResourceContainer() && (byte(211)!=0 || ptr(212)!=0);
   d.resources=type.isResourceContainer()?word(208):0; d.resourceGroup=type.isResourceContainer()?byte(216):0;
   d.groundWeaponCooldown=byte(U::ground_cooldown); d.airWeaponCooldown=byte(U::air_cooldown); d.spellCooldown=byte(U::spell_cooldown);
-  d.killCount=byte(U::kills); d.acidSporeCount=byte(U::acid_spore_count); d.spiderMineCount=d.type==BWAPI::UnitTypes::Terran_Vulture?byte(192):0;
+  d.killCount=byte(U::kills); d.acidSporeCount=byte(U::acid_spore_count);
+  // Hangar / mine counts: canAccessDetected (visible units), not self-only.
+  snapshot_convert::fill_fighter_counts(d, d.type, byte(U::carrier_in_hanger_count),
+                                         byte(U::carrier_out_hanger_count));
+  if(d.type==BWAPI::UnitTypes::Terran_Vulture || d.type==BWAPI::UnitTypes::Hero_Jim_Raynor_Vulture)
+    d.spiderMineCount=byte(192);
+  if(d.type==BWAPI::UnitTypes::Terran_Nuclear_Silo) d.hasNuke=byte(U::silo_ready)!=0;
   d.defenseMatrixPoints=word(U::defensive_matrix_dmg)/256;
   d.defenseMatrixTimer=byte(U::matrix_timer); d.ensnareTimer=byte(U::ensnare_timer); d.irradiateTimer=byte(U::irradiate_timer);
   d.lockdownTimer=byte(U::lockdown_timer); d.maelstromTimer=byte(U::maelstrom_timer); d.orderTimer=byte(U::order_timer);
@@ -316,32 +346,62 @@ void Snapshot::update_unit(int id) {
   d.isMorphing=d.order==BWAPI::Orders::ZergBirth || d.order==BWAPI::Orders::ZergBuildingMorph || d.order==BWAPI::Orders::ZergUnitMorph || d.order==BWAPI::Orders::Enum::IncompleteMorphing;
   if(d.isMorphing) d.isCompleted=false;
   d.buildType=BWAPI::UnitTypes::None; d.tech=BWAPI::TechTypes::None; d.upgrade=BWAPI::UpgradeTypes::None;
+  // Inside access (own units): energy, queues, remaining* times, rally.
   if(d.player==data->self) {
-    d.energy=type.isSpellcaster()?(word(U::energy)+255)/256:0;
+    d.energy=type.isSpellcaster()?snapshot_convert::ceil256(word(U::energy)):0;
     unsigned slot=byte(U::current_build_slot)%5;
     for(unsigned n=0;n<5;++n) { int queued=word(U::build_queue+((slot+n)%5)*2); if(queued>=228)break; d.trainingQueue[d.trainingQueueCount++]=queued; }
     d.isTraining=type.canProduce() && !(type.getRace()==BWAPI::Races::Zerg && type.isResourceDepot()) && d.trainingQueueCount>0;
+    if(d.type==BWAPI::UnitTypes::Terran_Nuclear_Silo && d.secondaryOrder==BWAPI::Orders::Train) {
+      d.isTraining=true;
+      d.trainingQueue[0]=BWAPI::UnitTypes::Terran_Nuclear_Missile;
+      d.trainingQueueCount=1;
+    }
     if(!d.isCompleted) { d.buildType=d.isMorphing && d.trainingQueueCount ? d.trainingQueue[0]:d.type; d.remainingBuildTime=word(U::remaining_build_time); }
     if(d.isMorphing || d.order==BWAPI::Orders::PlaceBuilding || d.order==BWAPI::Orders::Enum::PlaceProtossBuilding || d.order==BWAPI::Orders::Enum::DroneLand)
       d.buildType=d.trainingQueueCount?d.trainingQueue[0]:d.type;
+    if(d.order==BWAPI::Orders::Enum::IncompleteBuilding || d.order==BWAPI::Orders::Enum::IncompleteWarping)
+      d.buildType=d.type;
     if(d.buildUnit>=0) d.remainingTrainTime=read<uint16_t>(raw_unit(d.buildUnit)+U::remaining_build_time);
     if(d.order==BWAPI::Orders::ConstructingBuilding && d.buildUnit>=0) d.buildType=read<uint16_t>(raw_unit(d.buildUnit)+U::unit_id);
-    if(d.order==BWAPI::Orders::ResearchTech) { d.tech=byte(200); d.remainingResearchTime=word(198); }
-    if(d.order==BWAPI::Orders::Upgrade) { d.upgrade=byte(201); d.remainingUpgradeTime=word(198); }
-    d.rallyPositionX=word(248); d.rallyPositionY=word(250); d.rallyUnit=relation(252);
-    if(type.producesLarva()) d.remainingTrainTime=byte(202)*9+(byte(U::order_wait)+8)%9;
+    if(d.order==BWAPI::Orders::ResearchTech) {
+      d.tech=byte(U::building_tech_type);
+      d.remainingResearchTime=word(U::building_upgrade_research_time);
+    }
+    if(d.order==BWAPI::Orders::Upgrade) {
+      d.upgrade=byte(U::building_upgrade_type);
+      d.remainingUpgradeTime=word(U::building_upgrade_research_time);
+    }
+    if(type.canProduce()) {
+      d.rallyPositionX=word(248); d.rallyPositionY=word(250); d.rallyUnit=relation(252);
+    }
+    if(type.producesLarva())
+      d.remainingTrainTime=byte(U::building_larva_timer)*9+(byte(U::order_wait)+8)%9;
   }
   d.isConstructing=d.isMorphing || d.order==BWAPI::Orders::ConstructingBuilding || d.order==BWAPI::Orders::PlaceBuilding ||
     d.order==BWAPI::Orders::Enum::DroneBuild || d.order==BWAPI::Orders::Enum::DroneStartBuild || d.order==BWAPI::Orders::Enum::DroneLand ||
     d.order==BWAPI::Orders::Enum::PlaceProtossBuilding || d.order==BWAPI::Orders::Enum::CreateProtossBuilding ||
     d.order==BWAPI::Orders::Enum::IncompleteBuilding || d.order==BWAPI::Orders::Enum::IncompleteWarping ||
-    d.order==BWAPI::Orders::BuildNydusExit || d.order==BWAPI::Orders::BuildAddon || d.secondaryOrder==BWAPI::Orders::BuildAddon;
-  d.isIdle=!d.isTraining && !d.isConstructing && (d.order==BWAPI::Orders::PlayerGuard || d.order==BWAPI::Orders::Guard ||
-    d.order==BWAPI::Orders::Stop || d.order==BWAPI::Orders::PickupIdle || d.order==BWAPI::Orders::Nothing ||
-    d.order==BWAPI::Orders::Medic || d.order==BWAPI::Orders::Carrier || d.order==BWAPI::Orders::Reaver ||
-    d.order==BWAPI::Orders::Critter || d.order==BWAPI::Orders::Neutral || d.order==BWAPI::Orders::TowerGuard ||
-    d.order==BWAPI::Orders::Burrowed || d.order==BWAPI::Orders::NukeTrain || d.order==BWAPI::Orders::Larva);
+    d.order==BWAPI::Orders::Enum::IncompleteMorphing ||
+    d.order==BWAPI::Orders::BuildNydusExit || d.order==BWAPI::Orders::BuildAddon || d.secondaryOrder==BWAPI::Orders::BuildAddon ||
+    (!d.isCompleted && d.buildUnit>=0);
+  // BWAPI: training/constructing/morphing/research/upgrade ⇒ not idle.
+  if(d.isTraining || d.isConstructing || d.isMorphing ||
+     d.order==BWAPI::Orders::ResearchTech || d.order==BWAPI::Orders::Upgrade)
+    d.isIdle=false;
+  else
+    d.isIdle=d.order==BWAPI::Orders::PlayerGuard || d.order==BWAPI::Orders::Guard ||
+      d.order==BWAPI::Orders::Stop || d.order==BWAPI::Orders::PickupIdle || d.order==BWAPI::Orders::Nothing ||
+      d.order==BWAPI::Orders::Medic || d.order==BWAPI::Orders::Carrier || d.order==BWAPI::Orders::Reaver ||
+      d.order==BWAPI::Orders::Critter || d.order==BWAPI::Orders::Neutral || d.order==BWAPI::Orders::TowerGuard ||
+      d.order==BWAPI::Orders::Burrowed || d.order==BWAPI::Orders::NukeTrain || d.order==BWAPI::Orders::Larva;
   d.isAttacking=d.order==BWAPI::Orders::Enum::Attack1 || d.order==BWAPI::Orders::AttackUnit || d.order==BWAPI::Orders::Enum::TowerAttack;
   d.isStartingAttack=d.groundWeaponCooldown>old.groundWeaponCooldown || d.airWeaponCooldown>old.airWeaponCooldown;
   d.isAttackFrame=d.isStartingAttack; d.buttonset=word(U::buttons);
+}
+void Snapshot::update_bullets() {
+  // SCR 13515 first-active bullet pointer is not yet in scr_profile — clear so
+  // stale shared-memory bullets cannot linger across frames. Conversion helper
+  // (snapshot_convert::fill_bullet_data) is covered by offline tests.
+  for (auto& b : data->bullets) b = {};
 }

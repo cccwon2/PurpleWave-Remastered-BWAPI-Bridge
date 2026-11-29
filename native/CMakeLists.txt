@@ -126,6 +126,13 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(snapshot-lifetime-test)
   add_test(NAME snapshot-lifetime COMMAND snapshot-lifetime-test)
 
+  # Remaster CUnit/CBullet → BWAPI 4.4 Client *Data conversion (no SCR).
+  add_executable(snapshot-conversion-test tests/snapshot_conversion_test.cpp)
+  target_include_directories(snapshot-conversion-test PRIVATE "${SRC}" "${BW}/include")
+  target_compile_definitions(snapshot-conversion-test PRIVATE NOMINMAX)
+  jbwapi_msvc_warnings(snapshot-conversion-test)
+  add_test(NAME snapshot-conversion COMMAND snapshot-conversion-test)
+
   # ABI sizeof/offsetof vs JBWAPI d6003b0 (MSVC Win32 is authoritative for inject).
   add_executable(jbwapi-layout-test tests/jbwapi_layout_test.cpp)
   target_include_directories(jbwapi-layout-test PRIVATE "${SRC}" "${BW}/include")

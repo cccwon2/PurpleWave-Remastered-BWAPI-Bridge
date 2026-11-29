@@ -48,6 +48,7 @@ private:
   void update_players(uint32_t game);
   void update_map(uint32_t game, bool first);
   void update_unit(int id);
+  void update_bullets();
 };
 
 inline Snapshot::Snapshot() {
