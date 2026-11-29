@@ -115,13 +115,42 @@ $stub = Join-Path $work "stub-start-remaster-bot.ps1"
 $dump = Join-Path $work "stub-dump.txt"
 $fakeJar = Join-Path $work "fake.jar"
 Set-Content -LiteralPath $fakeJar -Value "fake-jar" -Encoding utf8
+# Named-param stub: Build-StartBotArgs returns a hashtable splat (not repeated -JavaArgs/-ExeArgs).
 @"
+param(
+    [string]`$BotType = '',
+    [string]`$BotName = '',
+    [string]`$GameWorkingDirectory = '',
+    [string]`$JarPath = '',
+    [string]`$ExePath = '',
+    [string[]]`$JavaArgs = @(),
+    [string[]]`$ExeArgs = @(),
+    [string]`$BridgeDir = '',
+    [string]`$JavaPath = '',
+    [string]`$PurpleWaveDir = '',
+    [string]`$LogDirectory = '',
+    [string]`$ReportsDirectory = '',
+    [switch]`$SingleMatch,
+    [switch]`$Force,
+    [switch]`$SkipAttach,
+    [switch]`$SkipMatchReport,
+    [switch]`$SyncRemasterScript,
+    [switch]`$SkipMenuPrompt
+)
 `$ErrorActionPreference = 'Stop'
 `$dumpPath = `$env:BOT_PRESET_STUB_DUMP
 if (-not `$dumpPath) { throw 'BOT_PRESET_STUB_DUMP not set' }
 `$lines = [System.Collections.Generic.List[string]]::new()
 `$lines.Add('called=1') | Out-Null
-foreach (`$a in `$args) { `$lines.Add('arg=' + `$a) | Out-Null }
+`$lines.Add('BotType=' + `$BotType) | Out-Null
+`$lines.Add('JarPath=' + `$JarPath) | Out-Null
+`$lines.Add('ExePath=' + `$ExePath) | Out-Null
+`$lines.Add('JavaArgsCount=' + @(`$JavaArgs).Count) | Out-Null
+foreach (`$a in @(`$JavaArgs)) { `$lines.Add('JavaArg=' + `$a) | Out-Null }
+`$lines.Add('ExeArgsCount=' + @(`$ExeArgs).Count) | Out-Null
+foreach (`$a in @(`$ExeArgs)) { `$lines.Add('ExeArg=' + `$a) | Out-Null }
+if (`$SingleMatch) { `$lines.Add('SingleMatch=1') | Out-Null }
+if (`$Force) { `$lines.Add('Force=1') | Out-Null }
 `$lines | Set-Content -LiteralPath `$dumpPath -Encoding utf8
 exit 0
 "@ | Set-Content -LiteralPath $stub -Encoding utf8
@@ -140,10 +169,10 @@ Assert-True (Test-Path -LiteralPath $dump) "stub dump written"
 if (Test-Path -LiteralPath $dump) {
     $dumpText = Get-Content -LiteralPath $dump -Raw
     Assert-True ($dumpText -match "called=1") "stub was invoked"
-    Assert-True ($dumpText -match "arg=-BotType" -or $dumpText -match "JavaJar") "stub got -BotType/JavaJar"
+    Assert-True ($dumpText -match "BotType=JavaJar") "stub got BotType=JavaJar"
     Assert-True ($dumpText -match [regex]::Escape($fakeJar)) "stub got BotPath/JarPath"
-    Assert-True ($dumpText -match "SingleMatch") "stub got -SingleMatch"
-    Assert-True ($dumpText -match "Force") "stub got -Force"
+    Assert-True ($dumpText -match "SingleMatch=1") "stub got -SingleMatch"
+    Assert-True ($dumpText -match "Force=1") "stub got -Force"
 }
 foreach ($rel in @("bwapi-data/AI", "bwapi-data/read", "bwapi-data/write")) {
     $full = Join-Path $work ($rel -replace "/", [IO.Path]::DirectorySeparatorChar.ToString())
@@ -151,6 +180,107 @@ foreach ($rel in @("bwapi-data/AI", "bwapi-data/read", "bwapi-data/write")) {
 }
 Remove-Item Env:BOT_PRESET_STUB_DUMP -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+
+# --- Regression: 2+ javaArgs / exeArgs bind once via hashtable splat (no "parameter specified more than once") ---
+$multiWork = New-TempDir
+$multiStub = Join-Path $multiWork "stub-start-remaster-bot.ps1"
+$multiDump = Join-Path $multiWork "stub-dump.txt"
+$multiJar = Join-Path $multiWork "multi.jar"
+$multiExe = Join-Path $multiWork "multi.exe"
+$multiPresets = Join-Path $multiWork "presets.json"
+Set-Content -LiteralPath $multiJar -Value "jar" -Encoding utf8
+Set-Content -LiteralPath $multiExe -Value "exe" -Encoding utf8
+@"
+param(
+    [string]`$BotType = '',
+    [string]`$BotName = '',
+    [string]`$GameWorkingDirectory = '',
+    [string]`$JarPath = '',
+    [string]`$ExePath = '',
+    [string[]]`$JavaArgs = @(),
+    [string[]]`$ExeArgs = @(),
+    [string]`$BridgeDir = '',
+    [string]`$JavaPath = '',
+    [string]`$PurpleWaveDir = '',
+    [string]`$LogDirectory = '',
+    [string]`$ReportsDirectory = '',
+    [switch]`$SingleMatch,
+    [switch]`$Force,
+    [switch]`$SkipAttach,
+    [switch]`$SkipMatchReport,
+    [switch]`$SyncRemasterScript,
+    [switch]`$SkipMenuPrompt
+)
+`$ErrorActionPreference = 'Stop'
+`$dumpPath = `$env:BOT_PRESET_STUB_DUMP
+if (-not `$dumpPath) { throw 'BOT_PRESET_STUB_DUMP not set' }
+`$lines = [System.Collections.Generic.List[string]]::new()
+`$lines.Add('called=1') | Out-Null
+`$lines.Add('BotType=' + `$BotType) | Out-Null
+`$lines.Add('JarPath=' + `$JarPath) | Out-Null
+`$lines.Add('ExePath=' + `$ExePath) | Out-Null
+`$lines.Add('JavaArgsCount=' + @(`$JavaArgs).Count) | Out-Null
+foreach (`$a in @(`$JavaArgs)) { `$lines.Add('JavaArg=' + `$a) | Out-Null }
+`$lines.Add('ExeArgsCount=' + @(`$ExeArgs).Count) | Out-Null
+foreach (`$a in @(`$ExeArgs)) { `$lines.Add('ExeArg=' + `$a) | Out-Null }
+`$lines | Set-Content -LiteralPath `$dumpPath -Encoding utf8
+exit 0
+"@ | Set-Content -LiteralPath $multiStub -Encoding utf8
+
+# purplewave ships with 2 javaArgs — exercise the splat path against the real presets.json
+$env:BOT_PRESET_STUB_DUMP = $multiDump
+$javaMultiOut = & $pwsh -NoProfile -File $runPreset -Bot purplewave `
+    -BotPath $multiJar `
+    -GameWorkingDirectory $multiWork `
+    -TestStartBotScript $multiStub `
+    -SingleMatch -Force -SkipAttach -SkipMatchReport 2>&1 | Out-String
+Assert-True ($LASTEXITCODE -eq 0) ("2+ javaArgs stub launch exits 0 (code={0})" -f $LASTEXITCODE)
+Assert-True ($javaMultiOut -notmatch "parameter specified more than once") "2+ javaArgs did not hit parameter-specified-more-than-once"
+if (Test-Path -LiteralPath $multiDump) {
+    $javaDump = Get-Content -LiteralPath $multiDump -Raw
+    Assert-True ($javaDump -match "JavaArgsCount=2") "purplewave stub received JavaArgsCount=2"
+    Assert-True ($javaDump -match [regex]::Escape("JavaArg=-Xmx1024m")) "purplewave stub received -Xmx1024m"
+    Assert-True ($javaDump -match [regex]::Escape("JavaArg=-Dpurplewave.jbwapi.sync=true")) "purplewave stub received -Dpurplewave.jbwapi.sync=true"
+}
+
+# Custom NativeExe preset with 2+ exeArgs
+@'
+{
+  "schemaVersion": 1,
+  "presets": {
+    "multi-exe": {
+      "name": "MultiExe",
+      "race": "Terran",
+      "botType": "NativeExe",
+      "defaultPath": "C:\\Bots\\multi.exe",
+      "javaArgs": [],
+      "exeArgs": ["--flag-a", "--flag-b", "value"],
+      "requiredDirs": ["bwapi-data\\AI"],
+      "notes": "test",
+      "downloadHint": "test"
+    }
+  }
+}
+'@ | Set-Content -LiteralPath $multiPresets -Encoding utf8
+
+Remove-Item -LiteralPath $multiDump -Force -ErrorAction SilentlyContinue
+$exeMultiOut = & $pwsh -NoProfile -File $runPreset -Bot multi-exe `
+    -PresetsPath $multiPresets `
+    -BotPath $multiExe `
+    -GameWorkingDirectory $multiWork `
+    -TestStartBotScript $multiStub `
+    -SingleMatch -Force -SkipAttach -SkipMatchReport 2>&1 | Out-String
+Assert-True ($LASTEXITCODE -eq 0) ("2+ exeArgs stub launch exits 0 (code={0})" -f $LASTEXITCODE)
+Assert-True ($exeMultiOut -notmatch "parameter specified more than once") "2+ exeArgs did not hit parameter-specified-more-than-once"
+if (Test-Path -LiteralPath $multiDump) {
+    $exeDump = Get-Content -LiteralPath $multiDump -Raw
+    Assert-True ($exeDump -match "ExeArgsCount=3") "multi-exe stub received ExeArgsCount=3"
+    Assert-True ($exeDump -match [regex]::Escape("ExeArg=--flag-a")) "multi-exe stub received --flag-a"
+    Assert-True ($exeDump -match [regex]::Escape("ExeArg=--flag-b")) "multi-exe stub received --flag-b"
+    Assert-True ($exeDump -match [regex]::Escape("ExeArg=value")) "multi-exe stub received value"
+}
+Remove-Item Env:BOT_PRESET_STUB_DUMP -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $multiWork -Recurse -Force -ErrorAction SilentlyContinue
 
 # --- Live launch without launcher on main → exit 3 ---
 $missingWork = New-TempDir

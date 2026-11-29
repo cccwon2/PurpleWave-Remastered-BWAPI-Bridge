@@ -223,39 +223,32 @@ function Build-StartBotArgs {
         [bool]$DoSkipMenuPrompt
     )
 
-    $argv = [System.Collections.Generic.List[string]]::new()
-    $argv.Add("-BotType") | Out-Null
-    $argv.Add($BotType) | Out-Null
-    $argv.Add("-BotName") | Out-Null
-    $argv.Add($BotName) | Out-Null
-    $argv.Add("-GameWorkingDirectory") | Out-Null
-    $argv.Add($GameDir) | Out-Null
+    # Hashtable splat so [string[]] JavaArgs/ExeArgs bind once (not -JavaArgs per element).
+    $splat = [ordered]@{
+        BotType               = $BotType
+        BotName               = $BotName
+        GameWorkingDirectory  = $GameDir
+    }
 
     if ($BotType -eq "JavaJar") {
-        $argv.Add("-JarPath") | Out-Null
-        $argv.Add($ResolvedBotPath) | Out-Null
-        foreach ($a in $JavaArgs) {
-            $argv.Add("-JavaArgs") | Out-Null
-            $argv.Add($a) | Out-Null
+        $splat["JarPath"] = $ResolvedBotPath
+        if (@($JavaArgs).Count -gt 0) {
+            $splat["JavaArgs"] = @($JavaArgs)
         }
         if ($JavaExe) {
-            $argv.Add("-JavaPath") | Out-Null
-            $argv.Add($JavaExe) | Out-Null
+            $splat["JavaPath"] = $JavaExe
         }
         if ($PurpleDir) {
-            $argv.Add("-PurpleWaveDir") | Out-Null
-            $argv.Add($PurpleDir) | Out-Null
+            $splat["PurpleWaveDir"] = $PurpleDir
         }
         if ($DoSyncRemaster) {
-            $argv.Add("-SyncRemasterScript") | Out-Null
+            $splat["SyncRemasterScript"] = $true
         }
     }
     elseif ($BotType -eq "NativeExe") {
-        $argv.Add("-ExePath") | Out-Null
-        $argv.Add($ResolvedBotPath) | Out-Null
-        foreach ($a in $ExeArgs) {
-            $argv.Add("-ExeArgs") | Out-Null
-            $argv.Add($a) | Out-Null
+        $splat["ExePath"] = $ResolvedBotPath
+        if (@($ExeArgs).Count -gt 0) {
+            $splat["ExeArgs"] = @($ExeArgs)
         }
     }
     else {
@@ -263,24 +256,21 @@ function Build-StartBotArgs {
     }
 
     if ($BridgeDirPath) {
-        $argv.Add("-BridgeDir") | Out-Null
-        $argv.Add($BridgeDirPath) | Out-Null
+        $splat["BridgeDir"] = $BridgeDirPath
     }
     if ($LogDir) {
-        $argv.Add("-LogDirectory") | Out-Null
-        $argv.Add($LogDir) | Out-Null
+        $splat["LogDirectory"] = $LogDir
     }
     if ($ReportsDir) {
-        $argv.Add("-ReportsDirectory") | Out-Null
-        $argv.Add($ReportsDir) | Out-Null
+        $splat["ReportsDirectory"] = $ReportsDir
     }
-    if ($DoSingleMatch) { $argv.Add("-SingleMatch") | Out-Null }
-    if ($DoForce) { $argv.Add("-Force") | Out-Null }
-    if ($DoSkipAttach) { $argv.Add("-SkipAttach") | Out-Null }
-    if ($DoSkipMatchReport) { $argv.Add("-SkipMatchReport") | Out-Null }
-    if ($DoSkipMenuPrompt) { $argv.Add("-SkipMenuPrompt") | Out-Null }
+    if ($DoSingleMatch) { $splat["SingleMatch"] = $true }
+    if ($DoForce) { $splat["Force"] = $true }
+    if ($DoSkipAttach) { $splat["SkipAttach"] = $true }
+    if ($DoSkipMatchReport) { $splat["SkipMatchReport"] = $true }
+    if ($DoSkipMenuPrompt) { $splat["SkipMenuPrompt"] = $true }
 
-    return @($argv)
+    return $splat
 }
 
 function Format-ArgForDisplay {
@@ -289,6 +279,29 @@ function Format-ArgForDisplay {
         return ('"{0}"' -f ($Arg -replace '"', '\"'))
     }
     return $Arg
+}
+
+function Format-SplatForDisplay {
+    param([System.Collections.IDictionary]$Splat)
+    $parts = [System.Collections.Generic.List[string]]::new()
+    foreach ($key in $Splat.Keys) {
+        $val = $Splat[$key]
+        if ($val -is [bool]) {
+            if ($val) { $parts.Add("-$key") | Out-Null }
+            continue
+        }
+        $parts.Add("-$key") | Out-Null
+        if ($null -eq $val) { continue }
+        if ($val -is [System.Collections.IEnumerable] -and $val -isnot [string]) {
+            foreach ($item in @($val)) {
+                $parts.Add((Format-ArgForDisplay "$item")) | Out-Null
+            }
+        }
+        else {
+            $parts.Add((Format-ArgForDisplay "$val")) | Out-Null
+        }
+    }
+    return ($parts -join " ")
 }
 
 # --- main ---
@@ -366,7 +379,7 @@ if ($isDry -and -not $Validate) {
         -DoSingleMatch:([bool]$SingleMatch) -DoForce:([bool]$Force) `
         -DoSkipAttach:([bool]$SkipAttach) -DoSkipMatchReport:([bool]$SkipMatchReport) `
         -DoSyncRemaster:([bool]$SyncRemasterScript) -DoSkipMenuPrompt:([bool]$SkipMenuPrompt)
-    $display = ($argvPreview | ForEach-Object { Format-ArgForDisplay $_ }) -join " "
+    $display = Format-SplatForDisplay -Splat $argvPreview
     Write-Host ("DryRun: would prepare dirs under {0}: {1}" -f $GameWorkingDirectory, ($requiredDirs -join ", "))
     Write-Host ("DryRun: pwsh -NoProfile -File {0} {1}" -f (Format-ArgForDisplay $startBotScript), $display)
     exit 0
@@ -406,7 +419,7 @@ if ($Validate) {
             -DoSingleMatch:([bool]$SingleMatch) -DoForce:([bool]$Force) `
             -DoSkipAttach:([bool]$SkipAttach) -DoSkipMatchReport:([bool]$SkipMatchReport) `
             -DoSyncRemaster:([bool]$SyncRemasterScript) -DoSkipMenuPrompt:([bool]$SkipMenuPrompt)
-        $display = ($argvPreview | ForEach-Object { Format-ArgForDisplay $_ }) -join " "
+        $display = Format-SplatForDisplay -Splat $argvPreview
         Write-Host ("DryRun: pwsh -NoProfile -File {0} {1}" -f (Format-ArgForDisplay $startBotScript), $display)
     }
     Write-Host "Validate OK for preset '$matchedKey'."
@@ -435,7 +448,7 @@ $argv = Build-StartBotArgs `
     -DoSkipAttach:([bool]$SkipAttach) -DoSkipMatchReport:([bool]$SkipMatchReport) `
     -DoSyncRemaster:([bool]$SyncRemasterScript) -DoSkipMenuPrompt:([bool]$SkipMenuPrompt)
 
-$display = ($argv | ForEach-Object { Format-ArgForDisplay $_ }) -join " "
+$display = Format-SplatForDisplay -Splat $argv
 Write-Host ("Launching: pwsh -NoProfile -File {0} {1}" -f (Format-ArgForDisplay $startBotScript), $display)
 
 & $startBotScript @argv

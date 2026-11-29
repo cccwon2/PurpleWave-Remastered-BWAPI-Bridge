@@ -141,6 +141,20 @@ class ConnectionAndAlertTests(unittest.TestCase):
         # Frame advances → LIVE again
         self.assertEqual(tr.observe(101, now=12.0), "LIVE")
 
+    def test_rematch_frame_reset_stays_live(self) -> None:
+        # After a long match (frame 18000), a rematch starts near frame 24.
+        # Wall clock may already exceed stall_seconds since the last advance —
+        # rematch must still report LIVE (not STALL).
+        tr = ov.ConnectionTracker(stall_seconds=10.0)
+        self.assertEqual(tr.observe(18000, now=0.0), "LIVE")
+        self.assertEqual(tr.observe(18000, now=5.0), "LIVE")
+        # 10s+ later, frames jump backward → rematch
+        self.assertEqual(tr.observe(24, now=15.0), "LIVE")
+        self.assertEqual(tr.last_frame, 24)
+        self.assertTrue(tr.seen_live)
+        # Still advancing in the new match
+        self.assertEqual(tr.observe(48, now=16.0), "LIVE")
+
     def test_apm_spike_alert(self) -> None:
         alert, reasons = ov.judge_alerts(6000.0, "LIVE")
         self.assertTrue(alert)

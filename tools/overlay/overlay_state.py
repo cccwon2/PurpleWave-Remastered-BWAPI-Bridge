@@ -294,6 +294,12 @@ class ConnectionTracker:
             self.last_advance_wall = now
             self.seen_live = True
             return "LIVE"
+        # Frame dropped below last_frame after we were live → rematch / new game.
+        if frame > 0 and frame < self.last_frame:
+            self.last_frame = frame
+            self.last_advance_wall = now
+            self.seen_live = True
+            return "LIVE"
         if not self.seen_live:
             return "IDLE"
         if self.last_advance_wall is None:
