@@ -311,6 +311,10 @@ void update_frame() {
     last_frame = -1;
     match_ended = false;
     submitted_packets = 0;
+    // Rematch in the same SCR process: reset pipe accept / game-table
+    // discoverability so PurpleWave can reattach before MatchStart.
+    if (jbwapi_server_mode && external_server.running())
+      external_server.prepare_rematch(log_file);
   }
   if (match_ended) return;
   if (frame == last_frame) return;

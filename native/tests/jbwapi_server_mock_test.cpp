@@ -161,6 +161,87 @@ int main() {
       "bad-input wait respects overall deadline");
   std::printf("OK MOCK bad-input took_ms=%lu wait_ms=%lu\n",
       static_cast<unsigned long>(took), static_cast<unsigned long>(cfg.client_wait_ms));
+  expect(!server.connected(), "server disconnected after bad ACK");
+
+  if (client != INVALID_HANDLE_VALUE) CloseHandle(client);
+  client = INVALID_HANDLE_VALUE;
+
+  // --- Rematch reconnect: PIPE_NOWAIT must not fake-connect after disconnect ---
+  // After DisconnectNamedPipe, first ConnectNamedPipe returns TRUE ("available").
+  // That must leave connected_=false and game-table isConnected=false so a new
+  // JBWAPI client can discover this server (!isConnected filter).
+  server.prepare_rematch(log);
+  expect(!server.connected(), "prepare_rematch does not phantom-connect");
+  {
+    HANDLE table = OpenFileMappingA(FILE_MAP_READ, FALSE, "Local\\bwapi_shared_memory_game_list");
+    expect(table != nullptr, "rematch OpenFileMapping game_list");
+    if (table) {
+      auto* view = static_cast<BWAPI::GameTable*>(
+          MapViewOfFile(table, FILE_MAP_READ, 0, 0, sizeof(BWAPI::GameTable)));
+      expect(view != nullptr, "rematch MapView game_list");
+      if (view) {
+        expect(!view->gameInstances[server.game_table_index()].isConnected,
+            "game table isConnected=false after disconnect (discoverable)");
+        UnmapViewOfFile(view);
+      }
+      CloseHandle(table);
+    }
+  }
+
+  // Simulate MatchEnd leaving out-of-game, then a second client attaching.
+  server.game_data()->isInGame = true;
+  server.game_data()->frameCount = 100;
+  server.note_match_end(true, log);
+  expect(!server.game_data()->isInGame, "note_match_end leaves isInGame=false");
+  expect(!server.connected(), "still disconnected after note_match_end with no client");
+
+  client = open_pipe(server.server_pid());
+  expect(client != INVALID_HANDLE_VALUE, "rematch client CreateFile pipe");
+  std::atomic<bool> rematch_menu_acked{false};
+  std::atomic<bool> rematch_match_acked{false};
+  int rematch_apply = 0;
+  server.set_client_ingress_handler(
+      [](BWAPI::GameData*, FILE*, void* user) {
+        *static_cast<int*>(user) += 1;
+      },
+      &rematch_apply);
+  std::thread rematch_client([&]() {
+    if (client == INVALID_HANDLE_VALUE) return;
+    unsigned char code = 0;
+    // Menu frame (service_menu): ACK only — out-of-game never applies ingress.
+    const DWORD t_menu = GetTickCount();
+    while (jbwapi_server::elapsed_ms(t_menu) < 2000) {
+      if (read_u8(client, &code) && code == 2) break;
+      Sleep(1);
+    }
+    rematch_menu_acked = write_u8(client, 1);
+    // Second-match frame (publish_frame): write commands then ACK.
+    const DWORD t_match = GetTickCount();
+    while (jbwapi_server::elapsed_ms(t_match) < 2000) {
+      if (read_u8(client, &code) && code == 2) break;
+      Sleep(1);
+    }
+    if (server.game_data()) {
+      server.game_data()->unitCommandCount = 3;
+      server.game_data()->commandCount = 1;
+    }
+    rematch_match_acked = write_u8(client, 1);
+  });
+  server.prepare_rematch(log);
+  server.service_menu(log);  // accept while out of game + menu frame
+  expect(server.connected(), "rematch client accepted on service_menu");
+  server.game_data()->isInGame = true;
+  server.game_data()->frameCount = 1;
+  server.game_data()->unitCommandCount = 0;
+  server.game_data()->commandCount = 0;
+  const bool rematch_pub = server.publish_frame(log);
+  rematch_client.join();
+  expect(rematch_menu_acked.load(), "rematch menu frame ACK");
+  expect(rematch_match_acked.load(), "rematch match frame ACK");
+  expect(rematch_pub, "rematch publish_frame success");
+  expect(rematch_apply == 1, "rematch ingress applied (commands would flow)");
+  expect(server.game_data()->unitCommandCount == 0, "rematch ingress cleared");
+  std::printf("OK MOCK rematch reconnect + second-match publish\n");
 
   if (client != INVALID_HANDLE_VALUE) CloseHandle(client);
   server.disconnect_client(log, "mock_done");
