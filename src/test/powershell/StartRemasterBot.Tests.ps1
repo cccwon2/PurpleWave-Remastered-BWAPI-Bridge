@@ -174,28 +174,52 @@ Remove-Item -LiteralPath $workExeComma -Recurse -Force -ErrorAction SilentlyCont
 Remove-Item Env:MOCK_NATIVE_EXE_DUMP -ErrorAction SilentlyContinue
 
 # --- Comma-joined -JavaArgs (GUI -File form) split into individual java ArgumentList entries ---
+# Java path uses ProcessStartInfo.ArgumentList against FileName=java. On Windows a .cmd mock
+# does not reliably see ArgumentList in %*, so build a tiny .exe mock there; elsewhere use .sh.
 $workJarComma = New-TempDir
 $dumpJavaComma = Join-Path $workJarComma "java-argv-dump.txt"
 $fakeJar = Join-Path $workJarComma "fake.jar"
 Set-Content -LiteralPath $fakeJar -Value "fake-jar" -Encoding utf8
-$mockJava = if ($IsWindows) {
-    Join-Path $workJarComma "mock-java.cmd"
-} else {
-    Join-Path $workJarComma "mock-java.sh"
-}
+$mockJava = $null
+$mockJavaReady = $false
 if ($IsWindows) {
+    $mockJava = Join-Path $workJarComma "mock-java.exe"
+    $mockCs = Join-Path $workJarComma "MockJavaDump.cs"
     @'
-@echo off
-setlocal EnableExtensions
-if "%MOCK_JAVA_ARGV_DUMP%"=="" (
-  echo mock-java.cmd requires MOCK_JAVA_ARGV_DUMP 1>&2
-  exit /b 2
-)
->>"%MOCK_JAVA_ARGV_DUMP%" echo Args=%*
-exit /b 0
-'@ | Set-Content -LiteralPath $mockJava -Encoding ascii
+using System;
+using System.IO;
+public static class MockJavaDump {
+    public static int Main(string[] args) {
+        string dump = Environment.GetEnvironmentVariable("MOCK_JAVA_ARGV_DUMP");
+        if (string.IsNullOrEmpty(dump)) {
+            Console.Error.WriteLine("mock-java.exe requires MOCK_JAVA_ARGV_DUMP");
+            return 2;
+        }
+        File.WriteAllText(dump, "Args=" + string.Join(" ", args) + Environment.NewLine);
+        return 0;
+    }
+}
+'@ | Set-Content -LiteralPath $mockCs -Encoding ascii
+    $cscCandidates = @(
+        (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+        (Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe")
+    )
+    $csc = $cscCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($csc) {
+        $cscOut = & $csc /nologo /optimize+ /out:$mockJava $mockCs 2>&1 | Out-String
+        if ((Test-Path -LiteralPath $mockJava) -and ($LASTEXITCODE -eq 0 -or $null -eq $LASTEXITCODE)) {
+            $mockJavaReady = $true
+        }
+        else {
+            Write-Host "mock-java.exe csc failed:`n$cscOut" -ForegroundColor Yellow
+        }
+    }
+    else {
+        Write-Host "csc.exe not found; cannot build mock-java.exe" -ForegroundColor Yellow
+    }
 }
 else {
+    $mockJava = Join-Path $workJarComma "mock-java.sh"
     @'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -208,35 +232,45 @@ printf 'Args=%s\n' "$*" >>"$dump"
 exit 0
 '@ | Set-Content -LiteralPath $mockJava -Encoding utf8
     try { & chmod +x $mockJava 2>$null } catch { }
+    $mockJavaReady = $true
 }
-$env:MOCK_JAVA_ARGV_DUMP = $dumpJavaComma
-$commaJavaOut = & $pwsh -NoProfile -File $startScript `
-    -BotType JavaJar `
-    -BotName TestJarComma `
-    -JavaPath $mockJava `
-    -JarPath $fakeJar `
-    -JavaArgs "-Xmx512m,-Dfoo=bar" `
-    -GameWorkingDirectory $workJarComma `
-    -TestStarCraftPid 4244 `
-    -SkipAttach `
-    -SkipMatchReport `
-    -SingleMatch `
-    -Force 2>&1 | Out-String
-Assert-True ($LASTEXITCODE -eq 0) "JavaJar comma-joined JavaArgs exits 0 (code=$LASTEXITCODE)"
-Assert-True ($commaJavaOut -notmatch "parameter specified more than once") `
-    "JavaJar comma-joined JavaArgs did not hit parameter-specified-more-than-once"
-Assert-True (Test-Path -LiteralPath $dumpJavaComma) "JavaJar comma JavaArgs dump written"
-if (Test-Path -LiteralPath $dumpJavaComma) {
-    $javaCommaDump = Get-Content -LiteralPath $dumpJavaComma -Raw
-    Assert-True ($javaCommaDump -match '(?m)^Args=-Xmx512m ') `
-        "Comma JavaArgs split yields -Xmx512m"
-    Assert-True ($javaCommaDump -match ' -Dfoo=bar ') `
-        "Comma JavaArgs split yields -Dfoo=bar"
-    Assert-True ($javaCommaDump -notmatch '-Xmx512m,-Dfoo=bar') `
-        "Comma JavaArgs not passed as single -Xmx512m,-Dfoo=bar token"
+if (-not $mockJavaReady) {
+    Assert-True $false "JavaJar comma JavaArgs mock binary unavailable"
 }
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "JavaJar comma JavaArgs failure output:`n$commaJavaOut" -ForegroundColor Yellow
+else {
+    $env:MOCK_JAVA_ARGV_DUMP = $dumpJavaComma
+    $commaJavaOut = & $pwsh -NoProfile -File $startScript `
+        -BotType JavaJar `
+        -BotName TestJarComma `
+        -JavaPath $mockJava `
+        -JarPath $fakeJar `
+        -JavaArgs "-Xmx512m,-Dfoo=bar" `
+        -GameWorkingDirectory $workJarComma `
+        -TestStarCraftPid 4244 `
+        -SkipAttach `
+        -SkipMatchReport `
+        -SingleMatch `
+        -Force 2>&1 | Out-String
+    Assert-True ($LASTEXITCODE -eq 0) "JavaJar comma-joined JavaArgs exits 0 (code=$LASTEXITCODE)"
+    Assert-True ($commaJavaOut -notmatch "parameter specified more than once") `
+        "JavaJar comma-joined JavaArgs did not hit parameter-specified-more-than-once"
+    Assert-True (Test-Path -LiteralPath $dumpJavaComma) "JavaJar comma JavaArgs dump written"
+    if (Test-Path -LiteralPath $dumpJavaComma) {
+        $javaCommaDump = Get-Content -LiteralPath $dumpJavaComma -Raw
+        # Dump content on failure helps Windows CI diagnosis.
+        if ($javaCommaDump -notmatch '(?m)^Args=-Xmx512m ') {
+            Write-Host "JavaArgs dump content:`n$javaCommaDump" -ForegroundColor Yellow
+        }
+        Assert-True ($javaCommaDump -match '(?m)^Args=-Xmx512m ') `
+            "Comma JavaArgs split yields -Xmx512m"
+        Assert-True ($javaCommaDump -match ' -Dfoo=bar ') `
+            "Comma JavaArgs split yields -Dfoo=bar"
+        Assert-True ($javaCommaDump -notmatch '-Xmx512m,-Dfoo=bar') `
+            "Comma JavaArgs not passed as single -Xmx512m,-Dfoo=bar token"
+    }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "JavaJar comma JavaArgs failure output:`n$commaJavaOut" -ForegroundColor Yellow
+    }
 }
 Remove-Item -LiteralPath $workJarComma -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item Env:MOCK_JAVA_ARGV_DUMP -ErrorAction SilentlyContinue
