@@ -40,6 +40,7 @@ bool match_ended = false;
 bool speed_changed = false;
 bool unsupported_session_reported = false;
 bool allow_multiplayer = false;
+bool allow_team = false;
 unsigned submitted_packets = 0;
 jbwapi_cmds::CommandDeduper command_deduper;
 DWORD game_thread = 0;
@@ -374,7 +375,7 @@ void update_frame() {
   if (frame == last_frame) return;
 
   const auto session = read_session(g);
-  if (last_frame >= 0 && session_has_local_ally(session)) {
+  if (last_frame >= 0 && !allow_team && session_has_local_ally(session)) {
     print_local({u8"JBWAPI bridge stopped: a local ally appeared.",
         u8"Use a 1v1 lobby for the external client."});
     std::fprintf(log_file, "{\"stage\":\"ai_stopped\",\"reason\":\"local_alliance_changed\",\"frame\":%d}\n", frame);
@@ -383,7 +384,7 @@ void update_frame() {
   }
 
   if (last_frame < 0) {
-    if (const auto reason = session_rejection(session, allow_multiplayer, false, false)) {
+    if (const auto reason = session_rejection(session, allow_multiplayer, false, allow_team)) {
       if (!unsupported_session_reported) {
         std::fprintf(log_file,
             "{\"stage\":\"session_skipped\",\"reason\":\"%s\",\"game_type\":%u,\"game_type_name\":\"%s\","
@@ -518,7 +519,8 @@ DWORD WINAPI initialize(void*) {
   }
   jbwapi_client_wait_ms = static_cast<DWORD>(GetPrivateProfileIntW(L"pluto", L"jbwapi_client_wait_ms",
       static_cast<int>(jbwapi_server::default_client_wait_ms), (directory / L"bridge.ini").c_str()));
-  allow_multiplayer = GetPrivateProfileIntW(L"pluto", L"multiplayer", 0, (directory / L"bridge.ini").c_str()) == 1;
+  allow_multiplayer = GetPrivateProfileIntW(L"pluto", L"multiplayer", 1, (directory / L"bridge.ini").c_str()) == 1;
+  allow_team = GetPrivateProfileIntW(L"pluto", L"team", 0, (directory / L"bridge.ini").c_str()) == 1;
   if (speed_ms > 1000) speed_ms = 1000;
 
   const auto ini = directory / L"bridge.ini";
@@ -541,9 +543,11 @@ DWORD WINAPI initialize(void*) {
   std::fprintf(log_file,
       "{\"stage\":\"initializing\",\"pid\":%lu,\"mode\":\"jbwapi_server\",\"revision\":\"%s\","
       "\"extract\":\"standalone_native\",\"log_verbosity\":%d,\"log_max_kb\":%d,"
-      "\"dedup_window_frames\":%d,\"hot_rate_limit_frames\":%d}\n",
+      "\"dedup_window_frames\":%d,\"hot_rate_limit_frames\":%d,"
+      "\"allow_multiplayer\":%s,\"allow_team\":%s}\n",
       GetCurrentProcessId(), jbwapi_server::revision, log_verbosity,
-      log_max_kb, command_deduper.window_frames, command_deduper.hot_rate_limit_frames);
+      log_max_kb, command_deduper.window_frames, command_deduper.hot_rate_limit_frames,
+      allow_multiplayer ? "true" : "false", allow_team ? "true" : "false");
   std::fflush(log_file);
 
   try {
