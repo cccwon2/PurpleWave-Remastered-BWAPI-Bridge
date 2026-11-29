@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "presets": {
+    "purplewave": {
+      "name": "PurpleWave",
+      "race": "Protoss",
+      "botType": "JavaJar",
+      "defaultPath": "C:\\Bots\\PurpleWave\\PurpleWave.jar",
+      "javaArgs": [
+        "-Xmx1024m",
+        "-Dpurplewave.jbwapi.sync=true"
+      ],
+      "exeArgs": [],
+      "requiredDirs": [
+        "bwapi-data\\AI",
+        "bwapi-data\\read",
+        "bwapi-data\\write"
+      ],
+      "notes": "Scala/Java BWAPI 4.4 client. Prefer 32-bit JDK 8. Use SyncRemasterScript / Run-Remaster.ps1 when launching via Start-PurpleWaveRemaster.",
+      "downloadHint": "Build from https://github.com/dgant/PurpleWave (mvn package) or copy a known-good fat JAR to defaultPath."
+    },
+    "krasi0": {
+      "name": "krasi0",
+      "race": "Terran",
+      "botType": "NativeExe",
+      "defaultPath": "C:\\Bots\\krasi0\\krasi0.exe",
+      "javaArgs": [],
+      "exeArgs": [],
+      "requiredDirs": [
+        "bwapi-data\\AI",
+        "bwapi-data\\read",
+        "bwapi-data\\write"
+      ],
+      "notes": "Native C++ BWAPI CLIENT. Keep supporting DLLs next to the exe. Lobby race: Terran.",
+      "downloadHint": "SSCAIT / BASIL bot archive — extract the krasi0 CLIENT package so krasi0.exe + DLLs share one folder."
+    },
+    "monster": {
+      "name": "Monster",
+      "race": "Zerg",
+      "botType": "NativeExe",
+      "defaultPath": "C:\\Bots\\Monster\\Monster.exe",
+      "javaArgs": [],
+      "exeArgs": [],
+      "requiredDirs": [
+        "bwapi-data\\AI",
+        "bwapi-data\\read",
+        "bwapi-data\\write"
+      ],
+      "notes": "Native BWAPI CLIENT. Lobby race: Zerg.",
+      "downloadHint": "SSCAIT / BASIL bot archive — extract Monster CLIENT binaries into defaultPath's folder."
+    },
+    "simplicity": {
+      "name": "Simplicity",
+      "race": "Protoss",
+      "botType": "NativeExe",
+      "defaultPath": "C:\\Bots\\Simplicity\\Simplicity.exe",
+      "javaArgs": [],
+      "exeArgs": [],
+      "requiredDirs": [
+        "bwapi-data\\AI",
+        "bwapi-data\\read",
+        "bwapi-data\\write"
+      ],
+      "notes": "Native BWAPI CLIENT. Lobby race: Protoss.",
+      "downloadHint": "SSCAIT / BASIL bot archive — extract Simplicity CLIENT binaries into defaultPath's folder."
+    },
+    "bananabrain": {
+      "name": "BananaBrain",
+      "race": "Zerg",
+      "botType": "JavaJar",
+      "defaultPath": "C:\\Bots\\BananaBrain\\BananaBrain.jar",
+      "javaArgs": [
+        "-Xmx1024m"
+      ],
+      "exeArgs": [],
+      "requiredDirs": [
+        "bwapi-data\\AI",
+        "bwapi-data\\read",
+        "bwapi-data\\write"
+      ],
+      "notes": "Java BWAPI 4.4 jar client. Prefer 32-bit JDK 8. Lobby race: Zerg.",
+      "downloadHint": "SSCAIT / BASIL bot archive or https://github.com/N00byEdge/BananaBrain — place the runnable JAR at defaultPath."
+    }
+  }
+}
