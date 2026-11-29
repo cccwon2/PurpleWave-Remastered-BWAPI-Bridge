@@ -259,10 +259,10 @@ function Get-MatchStatsFromBridgeLog {
         [long]$packetsFromResults
     }
 
-    # Bridge APM est: submitted packets × 60 / game_minutes (same family as prior verify notes).
+    # Bridge APM est: packets_submitted / game_minutes (matches dashboard bridge_apm()).
     $bridgeApm = $null
     if ($durationMinutes -gt 0) {
-        $bridgeApm = [Math]::Round($packetsTotal * 60.0 / $durationMinutes, 1)
+        $bridgeApm = [Math]::Round($packetsTotal / $durationMinutes, 1)
     }
 
     $dedupRatio = $null
@@ -359,7 +359,7 @@ $($opLines -join "`n")
 
 ## Notes
 
-- Bridge APM estimate = ``packets_submitted × 60 / game_minutes`` (game_minutes = frames/1440).
+- Bridge APM estimate = ``packets_submitted / game_minutes`` (game_minutes = frames/1440).
 - Dedup / rate-limit ratios sum ``jbwapi_unit_commands_result`` counters over the log window.
 - When ``log_verbosity=0``, ``packet_hex`` may be absent; opcode table can be empty while APM/dedup still populate.
 "@
