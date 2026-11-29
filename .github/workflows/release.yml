@@ -1,0 +1,130 @@
+# Win32 Release packaging → GitHub Release (ZIP + .sha256).
+# Triggers: v* tag push, workflow_dispatch. Does not modify native/scripts sources.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without leading v (used when not tagging; default ci.<run_number>)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-win32:
+    name: Build, test, package, release
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Show toolchain
+        shell: pwsh
+        run: |
+          Write-Host "PSVersion=$($PSVersionTable.PSVersion)"
+          if ($PSVersionTable.PSVersion.Major -lt 7) {
+            throw "PowerShell 7+ required"
+          }
+          cmake --version
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -latest -products '*' `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+
+      - name: Configure and build (MSVC -A Win32)
+        shell: pwsh
+        run: |
+          cmake -S native -B native/build-win32 -A Win32 -DBUILD_TESTING=ON
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          cmake --build native/build-win32 --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
+
+      - name: ctest Release
+        shell: pwsh
+        run: |
+          ctest --test-dir native/build-win32 -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "ctest failed" }
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          function Strip-LeadingV([string]$Value) {
+            $t = $Value.Trim()
+            if ($t -match '^v(\d.*)$') { return $Matches[1] }
+            return $t
+          }
+          $version = ""
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME) {
+            $version = Strip-LeadingV $env:GITHUB_REF_NAME
+          }
+          elseif (-not [string]::IsNullOrWhiteSpace("${{ github.event.inputs.version }}")) {
+            $version = Strip-LeadingV "${{ github.event.inputs.version }}"
+          }
+          else {
+            $version = "ci.{0}" -f $env:GITHUB_RUN_NUMBER
+          }
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            throw "Empty version"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved version=$version"
+
+      - name: Package release ZIP
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/release/Package-Release.ps1 `
+            -BridgeDir native/build-win32/Release `
+            -Version "${{ steps.ver.outputs.version }}" `
+            -OutDir dist
+          if ($LASTEXITCODE -ne 0) { throw "Package-Release.ps1 failed" }
+          Get-ChildItem -LiteralPath dist | Format-Table Name, Length
+
+      - name: Upload dist artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: win32-release-${{ steps.ver.outputs.version }}
+          path: |
+            dist/PurpleWave-Remastered-BWAPI-Bridge-*-win32.zip
+            dist/PurpleWave-Remastered-BWAPI-Bridge-*-win32.zip.sha256
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $version = "${{ steps.ver.outputs.version }}"
+          $tag = "v$version"
+          $zip = "dist/PurpleWave-Remastered-BWAPI-Bridge-$version-win32.zip"
+          $sha = "$zip.sha256"
+          if (-not (Test-Path -LiteralPath $zip)) { throw "missing $zip" }
+          if (-not (Test-Path -LiteralPath $sha)) { throw "missing $sha" }
+
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tag = $env:GITHUB_REF_NAME
+            gh release create $tag $zip $sha `
+              --title $tag `
+              --generate-notes
+          }
+          else {
+            # workflow_dispatch: create tag on this commit (prerelease for ci.*)
+            $extra = @()
+            if ($version -like "ci.*") {
+              $extra += "--prerelease"
+            }
+            gh release create $tag $zip $sha `
+              --title $tag `
+              --target $env:GITHUB_SHA `
+              --generate-notes `
+              @extra
+          }
