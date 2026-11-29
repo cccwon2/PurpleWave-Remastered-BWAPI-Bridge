@@ -48,17 +48,21 @@ bool parse_args(int argc, wchar_t** argv, std::wstring* dll_path, std::wstring* 
   return !dll_path->empty();
 }
 
-void dispatch_events(BWAPI::AIModule* module, bool* match_ended) {
+void dispatch_events(BWAPI::AIModule* module, bool* match_ended,
+                     bool* on_start_called) {
   for (const BWAPI::Event& e : BWAPI::Broodwar->getEvents()) {
     switch (e.getType()) {
       case BWAPI::EventType::MatchStart: {
-        const auto t0 = std::chrono::steady_clock::now();
-        module->onStart();
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - t0)
-                            .count();
-        std::wprintf(L"bwapi-dll-host: onStart() took %lld ms\n",
-                     static_cast<long long>(ms));
+        if (!*on_start_called) {
+          const auto t0 = std::chrono::steady_clock::now();
+          module->onStart();
+          *on_start_called = true;
+          const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - t0)
+                              .count();
+          std::wprintf(L"bwapi-dll-host: onStart() took %lld ms\n",
+                       static_cast<long long>(ms));
+        }
         break;
       }
       case BWAPI::EventType::MatchEnd:
@@ -66,6 +70,17 @@ void dispatch_events(BWAPI::AIModule* module, bool* match_ended) {
         *match_ended = true;
         break;
       case BWAPI::EventType::MatchFrame:
+        // Late connect can miss MatchStart; still run onStart once before onFrame.
+        if (!*on_start_called) {
+          const auto t0 = std::chrono::steady_clock::now();
+          module->onStart();
+          *on_start_called = true;
+          const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - t0)
+                              .count();
+          std::wprintf(L"bwapi-dll-host: onStart() took %lld ms (late-join)\n",
+                       static_cast<long long>(ms));
+        }
         module->onFrame();
         break;
       case BWAPI::EventType::MenuFrame:
@@ -186,8 +201,9 @@ int wmain(int argc, wchar_t** argv) {
 
   std::wprintf(L"bwapi-dll-host: match started\n");
   bool match_ended = false;
+  bool on_start_called = false;
   while (BWAPI::BWAPIClient.isConnected() && BWAPI::Broodwar->isInGame()) {
-    dispatch_events(module, &match_ended);
+    dispatch_events(module, &match_ended, &on_start_called);
     BWAPI::BWAPIClient.update();
     if (match_ended || !BWAPI::BWAPIClient.isConnected()) {
       break;
