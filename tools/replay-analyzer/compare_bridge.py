@@ -2,7 +2,9 @@
 """Compare Remaster replay commands to bridge.log in frame windows.
 
 Writes reports/replay_<name>.md + .json (APM/EAPM, production miss suspects,
-build-order timeline, opcode diff).
+build-order timeline, opcode diff, stuck-command + macro scorecard).
+
+Also supports --batch / --compare for replay-only advanced analytics.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+import analytics as adv
 import replay_loader as rl
 
 FPS = 24
@@ -285,7 +288,10 @@ def build_report(
     *,
     replay_path: str,
     log_path: str,
+    analysis: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    if analysis is None:
+        analysis = adv.analyze_replay(replay, player_id=int(compared["player_id"]))
     return {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "replay_path": replay_path,
@@ -302,6 +308,11 @@ def build_report(
         "suspect_totals": compared["suspect_totals"],
         "build_order": compared["build_order"],
         "opcode_diff": compared["opcode_diff"],
+        "stuck_commands": analysis.get("stuck_commands") or [],
+        "stuck_count": analysis.get("stuck_count") or 0,
+        "macro": analysis.get("macro") or {},
+        "gap_count": analysis.get("gap_count") or 0,
+        "analytics": analysis,
     }
 
 
@@ -381,6 +392,12 @@ def render_markdown(report: Dict[str, Any]) -> str:
             f"| `{row['opcode']}` | {row['name']} | {row['replay']} | {row['bridge']} | {row['delta']} |"
         )
     lines.append("")
+    analysis = report.get("analytics") or {
+        "stuck_commands": report.get("stuck_commands") or [],
+        "macro": report.get("macro") or {},
+    }
+    lines.append(adv.render_analytics_markdown(analysis).rstrip())
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -395,8 +412,10 @@ def write_reports(report: Dict[str, Any], out_dir: Path, name: str) -> Tuple[Pat
 
 
 def parse_args(argv: Optional[Iterable[str]] = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Compare Remaster replay cmds to bridge.log")
-    p.add_argument("--rep", required=True, help="Path to .rep or screp .json")
+    p = argparse.ArgumentParser(
+        description="Compare Remaster replay cmds to bridge.log; batch/compare analytics"
+    )
+    p.add_argument("--rep", default=None, help="Path to .rep or screp .json")
     p.add_argument("--log", default=None, help="Path to bridge.log")
     p.add_argument("--out-dir", default=None, help="Report directory (default: <repo>/reports)")
     p.add_argument("--window", type=int, default=DEFAULT_WINDOW, help="Frame window size")
@@ -409,15 +428,72 @@ def parse_args(argv: Optional[Iterable[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Fail if screp/JSON unavailable (do not use zlib fallback)",
     )
+    p.add_argument(
+        "--batch",
+        default=None,
+        metavar="DIR",
+        help="Analyze all .rep/.json in DIR → reports/batch_summary.md + .csv",
+    )
+    p.add_argument(
+        "--compare",
+        nargs=2,
+        metavar=("DIR_A", "DIR_B"),
+        default=None,
+        help="Compare avg EAPM/duration/gaps/spam between two replay dirs",
+    )
     return p.parse_args(list(argv) if argv is not None else None)
 
 
 def main(argv: Optional[Iterable[str]] = None) -> int:
     args = parse_args(argv)
     root = Path(args.repo_root).resolve() if args.repo_root else repo_root_from_here()
+    out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (root / "reports")
+
+    if args.batch:
+        summary = adv.run_batch(
+            Path(args.batch),
+            out_dir=out_dir,
+            player_id=args.player_id,
+            screp=args.screp,
+            allow_fallback=not args.no_fallback,
+        )
+        print(f"wrote {summary['md_path']}")
+        print(f"wrote {summary['csv_path']}")
+        avg = summary.get("averages") or {}
+        print(
+            f"batch n={summary.get('replay_count')} avg_eapm={avg.get('avg_eapm')} "
+            f"avg_gaps={avg.get('avg_gap_count')} avg_stuck={avg.get('avg_stuck_count')}"
+        )
+        return 0
+
+    if args.compare:
+        result = adv.compare_dirs(
+            Path(args.compare[0]),
+            Path(args.compare[1]),
+            out_dir=out_dir,
+            player_id=args.player_id,
+            screp=args.screp,
+            allow_fallback=not args.no_fallback,
+        )
+        print(f"wrote {result['md_path']}")
+        for row in result.get("table") or []:
+            if row["key"] in (
+                "avg_eapm",
+                "avg_duration_seconds",
+                "avg_gap_count",
+                "avg_stuck_count",
+            ):
+                print(
+                    f"{row['metric']}: A={row['a']} B={row['b']} Δ={row['delta_b_minus_a']}"
+                )
+        return 0
+
+    if not args.rep:
+        print("error: --rep is required unless using --batch or --compare", file=sys.stderr)
+        return 2
+
     rep_path = Path(args.rep).expanduser().resolve()
     log_path = resolve_log_path(args.log, root)
-    out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else (root / "reports")
 
     if not rep_path.exists():
         print(f"error: replay not found: {rep_path}", file=sys.stderr)
@@ -442,12 +518,14 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     compared = compare_replay_to_bridge(
         replay, bridge, player_id=player_id, window_frames=args.window
     )
+    analysis = adv.analyze_replay(replay, player_id=player_id)
     report = build_report(
         replay,
         bridge,
         compared,
         replay_path=str(replay.get("rep_path") or replay.get("source_path") or rep_path),
         log_path=str(log_path),
+        analysis=analysis,
     )
     name = args.name or rep_path.stem
     md_path, json_path = write_reports(report, out_dir, name)
@@ -456,7 +534,8 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     miss_sum = sum(int(v.get("miss") or 0) for v in (report.get("suspect_totals") or {}).values())
     print(
         f"player={player_id} replay_apm={report['apm']['replay_apm']} "
-        f"bridge_apm={report['apm']['bridge_apm']} production_miss={miss_sum}"
+        f"bridge_apm={report['apm']['bridge_apm']} production_miss={miss_sum} "
+        f"stuck={report.get('stuck_count')} gaps={report.get('gap_count')}"
     )
     return 0
 

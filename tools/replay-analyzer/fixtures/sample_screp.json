@@ -129,7 +129,12 @@
         "Type": {
           "ID": 96,
           "Name": "Right Click"
-        }
+        },
+        "Pos": {
+          "X": 1200,
+          "Y": 800
+        },
+        "UnitTag": 42
       },
       {
         "Frame": 100,
