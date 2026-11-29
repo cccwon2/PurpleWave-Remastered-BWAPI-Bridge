@@ -198,9 +198,10 @@ public static class MockJavaDump {
             return 2;
         }
         var sb = new StringBuilder();
-        sb.Append("Count=").Append(args.Length).AppendLine();
+        // Use \n only — AppendLine() writes \r\n on Windows, which breaks (?m)$ regexes.
+        sb.Append("Count=").Append(args.Length).Append("\n");
         for (int i = 0; i < args.Length; i++) {
-            sb.Append("Arg[").Append(i).Append("]=").Append(args[i]).AppendLine();
+            sb.Append("Arg[").Append(i).Append("]=").Append(args[i]).Append("\n");
         }
         File.WriteAllText(dump, sb.ToString());
         return 0;
@@ -272,14 +273,15 @@ else {
     if (Test-Path -LiteralPath $dumpJavaComma) {
         $javaCommaDump = Get-Content -LiteralPath $dumpJavaComma -Raw
         # Dump content on failure helps Windows CI diagnosis.
-        if ($javaCommaDump -notmatch '(?m)^Arg\[\d+\]=-Xmx512m$') {
+        # \r?$ tolerates CRLF if the dump ever uses AppendLine / Windows newlines.
+        if ($javaCommaDump -notmatch '(?m)^Arg\[\d+\]=-Xmx512m\r?$') {
             Write-Host "JavaArgs dump content:`n$javaCommaDump" -ForegroundColor Yellow
         }
-        Assert-True ($javaCommaDump -match '(?m)^Arg\[\d+\]=-Xmx512m$') `
+        Assert-True ($javaCommaDump -match '(?m)^Arg\[\d+\]=-Xmx512m\r?$') `
             "Comma JavaArgs yields separate -Xmx512m ArgumentList entry"
-        Assert-True ($javaCommaDump -match '(?m)^Arg\[\d+\]=-Dfoo=bar$') `
+        Assert-True ($javaCommaDump -match '(?m)^Arg\[\d+\]=-Dfoo=bar\r?$') `
             "Comma JavaArgs yields separate -Dfoo=bar ArgumentList entry"
-        Assert-True ($javaCommaDump -notmatch '(?m)^Arg\[\d+\]=-Xmx512m -Dfoo=bar$') `
+        Assert-True ($javaCommaDump -notmatch '(?m)^Arg\[\d+\]=-Xmx512m -Dfoo=bar\r?$') `
             "Comma JavaArgs not collapsed into one space-joined ArgumentList entry"
         Assert-True ($javaCommaDump -notmatch '-Xmx512m,-Dfoo=bar') `
             "Comma JavaArgs not passed as single -Xmx512m,-Dfoo=bar token"
