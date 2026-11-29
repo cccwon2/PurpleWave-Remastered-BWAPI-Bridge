@@ -86,6 +86,37 @@ def resolve_history_path(explicit: Optional[str], root: Path) -> Path:
     return (root / "reports" / "history.csv").resolve()
 
 
+def resolve_replay_report_path(explicit: Optional[str], root: Path) -> Optional[Path]:
+    """Newest reports/replay_*.json, or an explicit path."""
+    if explicit:
+        p = Path(explicit).expanduser().resolve()
+        return p
+    reports = root / "reports"
+    if not reports.is_dir():
+        return None
+    matches = sorted(
+        reports.glob("replay_*.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    return matches[0].resolve() if matches else None
+
+
+def load_replay_report(path: Optional[Path]) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Return (report_dict_or_None, missing)."""
+    if path is None:
+        return None, True
+    if not path.is_file():
+        return None, True
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None, True
+    if not isinstance(data, dict):
+        return None, True
+    return data, False
+
+
 def opcode_label(byte: int) -> str:
     return OPCODE_LABELS.get(byte, f"0x{byte:02x}")
 
@@ -488,6 +519,65 @@ def demo_snapshot() -> Dict[str, Any]:
             "win_rate": 0.6,
             "recent": history_rows,
         },
+        "replay_missing": False,
+        "replay_path": "(demo)",
+        "replay": demo_replay_report(),
+    }
+
+
+def demo_replay_report() -> Dict[str, Any]:
+    """Synthetic reports/replay_*.json shape for --demo."""
+    return {
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "replay_path": "(demo)/fixture.rep",
+        "log_path": "(demo)/bridge.log",
+        "loader": "screp_json",
+        "map": "Fighting Spirit",
+        "frames": 1440,
+        "player_id": 0,
+        "revision": "jbwapi_server_v2_rc6_apm_rate_limit",
+        "window_frames": 24,
+        "apm": {
+            "replay_apm": 280,
+            "replay_eapm": 250,
+            "bridge_apm": 900.0,
+            "bridge_packets": 900,
+            "apm_ratio": 3.214,
+            "series": [
+                {"frame": 24, "replay_actions": 4, "bridge_packets": 12},
+                {"frame": 48, "replay_actions": 6, "bridge_packets": 20},
+            ],
+        },
+        "suspects": [
+            {
+                "opcode": "0x1f",
+                "name": "Train",
+                "frame": 240,
+                "replay_count": 1,
+                "bridge_count": 0,
+                "delta": 1,
+            }
+        ],
+        "suspect_totals": {
+            "0x1f": {"name": "Train", "replay": 40, "bridge": 38, "miss": 2},
+            "0x27": {"name": "TrainFighter", "replay": 5, "bridge": 5, "miss": 0},
+            "0x0c": {"name": "Build", "replay": 12, "bridge": 12, "miss": 0},
+            "0x32": {"name": "Upgrade", "replay": 3, "bridge": 2, "miss": 1},
+            "0x30": {"name": "Research", "replay": 2, "bridge": 2, "miss": 0},
+        },
+        "build_order": [
+            {"frame": 48, "opcode": "0x0c", "name": "Build", "unit_id": 156},
+            {"frame": 200, "opcode": "0x1f", "name": "Train", "unit_id": 64},
+        ],
+        "opcode_diff": [
+            {
+                "opcode": "0x1f",
+                "name": "Train",
+                "replay": 40,
+                "bridge": 38,
+                "delta": 2,
+            }
+        ],
     }
 
 
@@ -496,6 +586,7 @@ def build_snapshot(
     history_path: Path,
     tail_kb: int,
     demo: bool,
+    replay_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     if demo:
         return demo_snapshot()
@@ -525,6 +616,7 @@ def build_snapshot(
         },
     }
     history = parse_history_csv(hist_text)
+    replay, replay_missing = load_replay_report(replay_path)
 
     return {
         "demo": False,
@@ -539,6 +631,9 @@ def build_snapshot(
         "opcodes": parsed["opcodes"],
         "drops": parsed["drops"],
         "history": history,
+        "replay_missing": replay_missing,
+        "replay_path": str(replay_path) if replay_path else None,
+        "replay": replay,
     }
 
 
@@ -554,11 +649,13 @@ class DashboardState:
         history_path: Path,
         tail_kb: int,
         demo: bool,
+        replay_path: Optional[Path] = None,
     ) -> None:
         self.log_path = log_path
         self.history_path = history_path
         self.tail_kb = tail_kb
         self.demo = demo
+        self.replay_path = replay_path
         self._index: Optional[bytes] = None
 
     def index(self) -> bytes:
@@ -568,7 +665,11 @@ class DashboardState:
 
     def snapshot(self) -> Dict[str, Any]:
         return build_snapshot(
-            self.log_path, self.history_path, self.tail_kb, self.demo
+            self.log_path,
+            self.history_path,
+            self.tail_kb,
+            self.demo,
+            self.replay_path,
         )
 
 
@@ -611,6 +712,11 @@ def parse_args(argv: Optional[Iterable[str]] = None) -> argparse.Namespace:
     p.add_argument("--log", default=None, help="Path to bridge.log")
     p.add_argument("--history", default=None, help="Path to reports/history.csv")
     p.add_argument(
+        "--replay-report",
+        default=None,
+        help="Path to reports/replay_*.json (default: newest under reports/)",
+    )
+    p.add_argument(
         "--repo-root",
         default=None,
         help="Repo root for default path resolution",
@@ -630,7 +736,10 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     root = Path(args.repo_root).resolve() if args.repo_root else repo_root_from_here()
     log_path = resolve_log_path(args.log, root)
     history_path = resolve_history_path(args.history, root)
-    state = DashboardState(log_path, history_path, args.tail_kb, args.demo)
+    replay_path = resolve_replay_report_path(args.replay_report, root)
+    state = DashboardState(
+        log_path, history_path, args.tail_kb, args.demo, replay_path
+    )
     handler = make_handler(state)
     server = ThreadingHTTPServer((args.host, args.port), handler)
     mode = "demo" if args.demo else "live"
@@ -642,6 +751,10 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         print(f"  log:     {log_path}  missing={not log_path.is_file()}", flush=True)
         print(
             f"  history: {history_path}  missing={not history_path.is_file()}",
+            flush=True,
+        )
+        print(
+            f"  replay:  {replay_path}  missing={replay_path is None or not replay_path.is_file()}",
             flush=True,
         )
     try:

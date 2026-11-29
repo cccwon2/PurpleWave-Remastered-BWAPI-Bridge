@@ -70,6 +70,29 @@
       padding: 1rem 1rem 0.75rem;
       min-height: 280px;
     }
+    section.panel.wide { grid-column: 1 / -1; min-height: 220px; }
+    .tabs {
+      display: flex;
+      gap: 0.35rem;
+      margin: 0 0 0.75rem;
+      flex-wrap: wrap;
+    }
+    .tabs button {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 6px;
+      padding: 0.25rem 0.65rem;
+      cursor: pointer;
+      font-size: 0.8rem;
+    }
+    .tabs button.active {
+      color: var(--text);
+      border-color: var(--accent);
+      background: #1a2332;
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
     section.panel h2 {
       margin: 0 0 0.35rem;
       font-size: 0.95rem;
@@ -190,6 +213,37 @@
       <h2>Match history</h2>
       <p class="sub"><span id="winSummary">—</span></p>
       <div id="historyTable"></div>
+    </section>
+
+    <section class="panel wide" id="panelReplay">
+      <h2>Replay vs bridge</h2>
+      <p class="sub">From <code>reports/replay_*.json</code> · <span id="replayMeta">—</span></p>
+      <div class="tabs" id="replayTabs">
+        <button type="button" data-tab="apm" class="active">APM</button>
+        <button type="button" data-tab="suspects">Suspects</button>
+        <button type="button" data-tab="build">Build order</button>
+      </div>
+      <div id="replayEmpty" class="empty" hidden>No replay report yet — run <code>tools/replay-analyzer</code>.</div>
+      <div id="replayBody">
+        <div class="tab-pane active" data-pane="apm">
+          <div class="stat-row">
+            <div class="stat"><strong id="replayApm">—</strong><span>replay APM</span></div>
+            <div class="stat"><strong id="replayEapm">—</strong><span>replay EAPM</span></div>
+            <div class="stat"><strong id="replayBridgeApm">—</strong><span>bridge APM</span></div>
+            <div class="stat"><strong id="replayRatio">—</strong><span>bridge/replay</span></div>
+          </div>
+        </div>
+        <div class="tab-pane" data-pane="suspects">
+          <div class="stat-row">
+            <div class="stat"><strong id="suspectMiss">—</strong><span>production miss total</span></div>
+            <div class="stat"><strong id="suspectWindows">—</strong><span>window hits</span></div>
+          </div>
+          <div id="suspectTable"></div>
+        </div>
+        <div class="tab-pane" data-pane="build">
+          <div id="buildOrderTable"></div>
+        </div>
+      </div>
     </section>
   </main>
   <footer id="pathMeta"></footer>
@@ -326,6 +380,69 @@
     host.innerHTML = head + body + "</tbody></table>";
   }
 
+  function renderReplay(s) {
+    const missing = !!s.replay_missing || !s.replay;
+    $("replayEmpty").hidden = !missing;
+    $("replayBody").hidden = missing;
+    $("replayTabs").hidden = missing;
+    if (missing) {
+      $("replayMeta").textContent = "no report";
+      return;
+    }
+    const r = s.replay;
+    $("replayMeta").textContent =
+      (r.map || "map?") +
+      " · player " + (r.player_id != null ? r.player_id : "?") +
+      " · loader " + (r.loader || "?") +
+      (s.replay_path ? " · " + s.replay_path : "");
+
+    const apm = r.apm || {};
+    $("replayApm").textContent = apm.replay_apm != null ? apm.replay_apm : "—";
+    $("replayEapm").textContent = apm.replay_eapm != null ? apm.replay_eapm : "—";
+    $("replayBridgeApm").textContent = apm.bridge_apm != null ? apm.bridge_apm : "—";
+    $("replayRatio").textContent = apm.apm_ratio != null ? apm.apm_ratio : "—";
+
+    const totals = r.suspect_totals || {};
+    let miss = 0;
+    Object.keys(totals).forEach(k => { miss += Number(totals[k].miss) || 0; });
+    $("suspectMiss").textContent = String(miss);
+    $("suspectWindows").textContent = String((r.suspects || []).length);
+
+    const rows = Object.keys(totals).map(op => {
+      const t = totals[op];
+      return (
+        "<tr>" +
+        "<td><code>" + escapeHtml(op) + "</code></td>" +
+        "<td>" + escapeHtml(t.name || "") + "</td>" +
+        "<td>" + t.replay + "</td>" +
+        "<td>" + t.bridge + "</td>" +
+        "<td>" + t.miss + "</td>" +
+        "</tr>"
+      );
+    }).join("");
+    $("suspectTable").innerHTML = rows
+      ? ("<table><thead><tr><th>Opcode</th><th>Name</th><th>Replay</th><th>Bridge</th><th>Miss</th>" +
+         "</tr></thead><tbody>" + rows + "</tbody></table>")
+      : '<div class="empty">No production totals</div>';
+
+    const bo = (r.build_order || []).slice(0, 24);
+    $("buildOrderTable").innerHTML = bo.length
+      ? ("<table><thead><tr><th>Frame</th><th>Opcode</th><th>Name</th><th>Detail</th></tr></thead><tbody>" +
+         bo.map(e => {
+           const detail = [];
+           if (e.unit_id != null) detail.push("unit " + e.unit_id);
+           if (e.tech_id != null) detail.push("tech " + e.tech_id);
+           if (e.upgrade_id != null) detail.push("upg " + e.upgrade_id);
+           return (
+             "<tr><td>" + e.frame + "</td><td><code>" + escapeHtml(e.opcode) +
+             "</code></td><td>" + escapeHtml(e.name || "") + "</td><td>" +
+             escapeHtml(detail.join(", ") || "—") + "</td></tr>"
+           );
+         }).join("") +
+         "</tbody></table>")
+      : '<div class="empty">No build-order entries</div>';
+  }
+
   function applySnapshot(s) {
     const pill = $("modePill");
     if (s.demo) {
@@ -345,7 +462,9 @@
       "log: " + (s.log_path || "—") +
       (s.log_missing ? " (missing)" : "") +
       " · history: " + (s.history_path || "—") +
-      (s.history_missing ? " (missing)" : "");
+      (s.history_missing ? " (missing)" : "") +
+      " · replay: " + (s.replay_path || "—") +
+      (s.replay_missing ? " (missing)" : "");
 
     $("apmCurrent").textContent = (s.apm && s.apm.current != null) ? s.apm.current : "—";
     $("maxFrame").textContent = s.max_frame != null ? s.max_frame : "—";
@@ -365,7 +484,20 @@
     );
 
     renderHistory(s.history || {});
+    renderReplay(s);
   }
+
+  document.getElementById("replayTabs").addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-tab]");
+    if (!btn) return;
+    const tab = btn.getAttribute("data-tab");
+    document.querySelectorAll("#replayTabs button").forEach(b => {
+      b.classList.toggle("active", b === btn);
+    });
+    document.querySelectorAll("#replayBody .tab-pane").forEach(p => {
+      p.classList.toggle("active", p.getAttribute("data-pane") === tab);
+    });
+  });
 
   async function poll() {
     try {
