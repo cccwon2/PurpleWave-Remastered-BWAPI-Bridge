@@ -19,6 +19,46 @@
       "notes": "Scala/Java BWAPI 4.4 client. Prefer 32-bit JDK 8. Use SyncRemasterScript / Run-Remaster.ps1 when launching via Start-PurpleWaveRemaster.",
       "downloadHint": "Build from https://github.com/dgant/PurpleWave (mvn package) or copy a known-good fat JAR to defaultPath."
     },
+    "stardust": {
+      "name": "Stardust",
+      "race": "Protoss",
+      "botType": "NativeExe",
+      "defaultPath": "native\\build-win32\\Release\\bwapi-dll-host.exe",
+      "javaArgs": [],
+      "exeArgs": [
+        "--dll",
+        "C:\\Bots\\Stardust\\Stardust.dll",
+        "--cwd",
+        "C:\\Bots\\Stardust"
+      ],
+      "requiredDirs": [
+        "bwapi-data\\AI",
+        "bwapi-data\\read",
+        "bwapi-data\\write"
+      ],
+      "notes": "BWAPI 4.4 AIModule DLL hosted by bwapi-dll-host.exe. Lobby race: Protoss.",
+      "downloadHint": "SSCAIT / BASIL Stardust CLIENT package — place Stardust.dll under C:\\Bots\\Stardust\\ (and supporting DLLs). Build bwapi-dll-host via scripts/Build-NativeBridge.ps1."
+    },
+    "bananabrain": {
+      "name": "BananaBrain",
+      "race": "Zerg",
+      "botType": "NativeExe",
+      "defaultPath": "native\\build-win32\\Release\\bwapi-dll-host.exe",
+      "javaArgs": [],
+      "exeArgs": [
+        "--dll",
+        "C:\\Bots\\BananaBrain\\BananaBrain.dll",
+        "--cwd",
+        "C:\\Bots\\BananaBrain"
+      ],
+      "requiredDirs": [
+        "bwapi-data\\AI",
+        "bwapi-data\\read",
+        "bwapi-data\\write"
+      ],
+      "notes": "BWAPI 4.4 AIModule DLL hosted by bwapi-dll-host.exe. Lobby race: Zerg.",
+      "downloadHint": "SSCAIT / BASIL BananaBrain CLIENT package — place BananaBrain.dll under C:\\Bots\\BananaBrain\\. Build bwapi-dll-host via scripts/Build-NativeBridge.ps1."
+    },
     "krasi0": {
       "name": "krasi0",
       "race": "Terran",
@@ -63,23 +103,6 @@
       ],
       "notes": "Native BWAPI CLIENT. Lobby race: Protoss.",
       "downloadHint": "SSCAIT / BASIL bot archive — extract Simplicity CLIENT binaries into defaultPath's folder."
-    },
-    "bananabrain": {
-      "name": "BananaBrain",
-      "race": "Zerg",
-      "botType": "JavaJar",
-      "defaultPath": "C:\\Bots\\BananaBrain\\BananaBrain.jar",
-      "javaArgs": [
-        "-Xmx1024m"
-      ],
-      "exeArgs": [],
-      "requiredDirs": [
-        "bwapi-data\\AI",
-        "bwapi-data\\read",
-        "bwapi-data\\write"
-      ],
-      "notes": "Java BWAPI 4.4 jar client. Prefer 32-bit JDK 8. Lobby race: Zerg.",
-      "downloadHint": "SSCAIT / BASIL bot archive or https://github.com/N00byEdge/BananaBrain — place the runnable JAR at defaultPath."
     }
   }
 }

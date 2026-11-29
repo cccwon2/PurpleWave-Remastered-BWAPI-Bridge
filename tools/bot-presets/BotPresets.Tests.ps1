@@ -47,7 +47,7 @@ if (@($errors).Count -gt 0) {
 
 # --- presets.json required fields ---
 $doc = Get-Content -LiteralPath $presetsJson -Raw -Encoding utf8 | ConvertFrom-Json
-$expectedIds = @("purplewave", "krasi0", "monster", "simplicity", "bananabrain")
+$expectedIds = @("purplewave", "stardust", "bananabrain", "krasi0", "monster", "simplicity")
 $requiredFields = @("name", "race", "botType", "defaultPath", "requiredDirs", "notes", "downloadHint")
 Assert-True ($null -ne $doc.presets) "presets.json has top-level presets"
 foreach ($id in $expectedIds) {
@@ -65,7 +65,16 @@ foreach ($id in $expectedIds) {
 }
 Assert-True ([string]$doc.presets.purplewave.botType -eq "JavaJar") "purplewave is JavaJar"
 Assert-True ([string]$doc.presets.krasi0.botType -eq "NativeExe") "krasi0 is NativeExe"
-Assert-True ([string]$doc.presets.bananabrain.botType -eq "JavaJar") "bananabrain is JavaJar"
+Assert-True ([string]$doc.presets.stardust.botType -eq "NativeExe") "stardust is NativeExe"
+Assert-True ([string]$doc.presets.bananabrain.botType -eq "NativeExe") "bananabrain is NativeExe"
+Assert-True (([string]$doc.presets.stardust.defaultPath) -match "bwapi-dll-host\.exe") "stardust uses bwapi-dll-host.exe"
+Assert-True (([string]$doc.presets.bananabrain.defaultPath) -match "bwapi-dll-host\.exe") "bananabrain uses bwapi-dll-host.exe"
+$stardustArgs = @($doc.presets.stardust.exeArgs)
+Assert-True ($stardustArgs -contains "--dll") "stardust exeArgs include --dll"
+Assert-True ($stardustArgs -contains "C:\Bots\Stardust\Stardust.dll") "stardust exeArgs include Stardust.dll"
+Assert-True ($stardustArgs -contains "--cwd") "stardust exeArgs include --cwd"
+$bananaArgs = @($doc.presets.bananabrain.exeArgs)
+Assert-True ($bananaArgs -contains "C:\Bots\BananaBrain\BananaBrain.dll") "bananabrain exeArgs include BananaBrain.dll"
 
 # --- -List ---
 $listOut = & $pwsh -NoProfile -File $runPreset -List 2>&1 | Out-String
@@ -113,8 +122,8 @@ Remove-Item -LiteralPath $gameDir -Recurse -Force -ErrorAction SilentlyContinue
 $work = New-TempDir
 $stub = Join-Path $work "stub-start-remaster-bot.ps1"
 $dump = Join-Path $work "stub-dump.txt"
-$fakeJar = Join-Path $work "fake.jar"
-Set-Content -LiteralPath $fakeJar -Value "fake-jar" -Encoding utf8
+$fakeHost = Join-Path $work "bwapi-dll-host.exe"
+Set-Content -LiteralPath $fakeHost -Value "fake-host" -Encoding utf8
 # Named-param stub: Build-StartBotArgs returns a hashtable splat (not repeated -JavaArgs/-ExeArgs).
 @"
 param(
@@ -157,7 +166,7 @@ exit 0
 
 $env:BOT_PRESET_STUB_DUMP = $dump
 $launchOut = & $pwsh -NoProfile -File $runPreset -Bot bananabrain `
-    -BotPath $fakeJar `
+    -BotPath $fakeHost `
     -GameWorkingDirectory $work `
     -TestStartBotScript $stub `
     -SingleMatch `
@@ -169,8 +178,10 @@ Assert-True (Test-Path -LiteralPath $dump) "stub dump written"
 if (Test-Path -LiteralPath $dump) {
     $dumpText = Get-Content -LiteralPath $dump -Raw
     Assert-True ($dumpText -match "called=1") "stub was invoked"
-    Assert-True ($dumpText -match "BotType=JavaJar") "stub got BotType=JavaJar"
-    Assert-True ($dumpText -match [regex]::Escape($fakeJar)) "stub got BotPath/JarPath"
+    Assert-True ($dumpText -match "BotType=NativeExe") "stub got BotType=NativeExe"
+    Assert-True ($dumpText -match [regex]::Escape($fakeHost)) "stub got BotPath/ExePath"
+    Assert-True ($dumpText -match "ExeArg=--dll") "stub got --dll"
+    Assert-True ($dumpText -match [regex]::Escape("ExeArg=C:\Bots\BananaBrain\BananaBrain.dll")) "stub got BananaBrain.dll"
     Assert-True ($dumpText -match "SingleMatch=1") "stub got -SingleMatch"
     Assert-True ($dumpText -match "Force=1") "stub got -Force"
 }

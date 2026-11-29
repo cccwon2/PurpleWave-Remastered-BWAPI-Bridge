@@ -63,7 +63,8 @@ ctest --test-dir native/build --output-on-failure
 - **Offline contract tests** (`region-shim-contract`, layout, snapshot lifetime,
   unit-commands) configure on Linux or Windows.
 - **Host DLL + loader + mock IPC** require MSVC `-A Win32` (same as Pluto).
-  Output: `native/build-win32/Release/pluto-scr.dll`.
+  Output: `native/build-win32/Release/pluto-scr.dll`, `scr-loader.exe`,
+  `bwapi-dll-host.exe` (shared AIModule DLL client host for Stardust / BananaBrain).
 
 ## Config
 

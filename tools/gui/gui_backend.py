@@ -43,6 +43,9 @@ CONFIG_DEFAULTS: Dict[str, Any] = {
     "pause_bot_commands": False,
 }
 
+# GUI dropdown order (case-insensitive id match against presets.json).
+GUI_PRESET_IDS: Tuple[str, ...] = ("purplewave", "stardust", "bananabrain")
+
 FALLBACK_PRESETS: Dict[str, Any] = {
     "schemaVersion": 1,
     "presets": {
@@ -59,7 +62,45 @@ FALLBACK_PRESETS: Dict[str, Any] = {
                 r"bwapi-data\write",
             ],
             "notes": "Fallback PurpleWave preset (presets.json missing).",
-        }
+        },
+        "stardust": {
+            "name": "Stardust",
+            "race": "Protoss",
+            "botType": "NativeExe",
+            "defaultPath": r"native\build-win32\Release\bwapi-dll-host.exe",
+            "javaArgs": [],
+            "exeArgs": [
+                "--dll",
+                r"C:\Bots\Stardust\Stardust.dll",
+                "--cwd",
+                r"C:\Bots\Stardust",
+            ],
+            "requiredDirs": [
+                r"bwapi-data\AI",
+                r"bwapi-data\read",
+                r"bwapi-data\write",
+            ],
+            "notes": "Fallback Stardust AIModule DLL host preset.",
+        },
+        "bananabrain": {
+            "name": "BananaBrain",
+            "race": "Zerg",
+            "botType": "NativeExe",
+            "defaultPath": r"native\build-win32\Release\bwapi-dll-host.exe",
+            "javaArgs": [],
+            "exeArgs": [
+                "--dll",
+                r"C:\Bots\BananaBrain\BananaBrain.dll",
+                "--cwd",
+                r"C:\Bots\BananaBrain",
+            ],
+            "requiredDirs": [
+                r"bwapi-data\AI",
+                r"bwapi-data\read",
+                r"bwapi-data\write",
+            ],
+            "notes": "Fallback BananaBrain AIModule DLL host preset.",
+        },
     },
 }
 
@@ -126,7 +167,7 @@ def _safe_rate(num: int, den: int) -> float:
 
 
 def load_presets(presets_path: Optional[Path] = None, repo_root: Optional[Path] = None) -> Dict[str, Any]:
-    """Load tools/bot-presets/presets.json or return PurpleWave fallback."""
+    """Load tools/bot-presets/presets.json or return built-in GUI fallback presets."""
     root = repo_root or find_repo_root()
     path = presets_path or (root / DEFAULT_PRESETS_REL)
     if path.is_file():
@@ -156,21 +197,45 @@ def _preset_choice_from_meta(pid: str, meta: Dict[str, Any]) -> Dict[str, str]:
 
 
 def list_preset_choices(presets: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
-    """Return GUI preset dropdown choices — PurpleWave only.
+    """Return GUI preset dropdown choices — PurpleWave / Stardust / BananaBrain.
 
-    Filters to id == \"purplewave\" (case-insensitive). If that preset is
-    missing from the loaded table, falls back to FALLBACK_PRESETS purplewave.
+    Filters loaded presets to GUI_PRESET_IDS (case-insensitive). Missing ids are
+    filled from FALLBACK_PRESETS so the dropdown always has all three.
     """
     data = presets or load_presets()
     table = data.get("presets") or {}
+    by_id: Dict[str, Tuple[str, Dict[str, Any]]] = {}
     if isinstance(table, dict):
         for pid, meta in table.items():
             if not isinstance(meta, dict):
                 continue
-            if str(pid).lower() == "purplewave":
-                return [_preset_choice_from_meta(str(pid), meta)]
-    fallback_meta = FALLBACK_PRESETS["presets"]["purplewave"]
-    return [_preset_choice_from_meta("purplewave", fallback_meta)]
+            by_id[str(pid).lower()] = (str(pid), meta)
+
+    choices: List[Dict[str, str]] = []
+    for want in GUI_PRESET_IDS:
+        if want in by_id:
+            pid, meta = by_id[want]
+            choices.append(_preset_choice_from_meta(pid, meta))
+            continue
+        fallback_meta = FALLBACK_PRESETS["presets"].get(want)
+        if isinstance(fallback_meta, dict):
+            choices.append(_preset_choice_from_meta(want, fallback_meta))
+    return choices
+
+
+def resolve_bot_path(path: str, *, repo_root: Path) -> str:
+    """Resolve relative bot/host paths against the repo root; leave absolute paths."""
+    if not path:
+        return path
+    # Windows drive-style absolute (C:\...) — keep as-is even on Linux CI hosts.
+    if len(path) >= 2 and path[1] == ":" and path[0].isalpha():
+        return path
+    # Normalize Windows separators so relative paths resolve on Linux CI too.
+    normalized = path.replace("\\", "/")
+    p = Path(normalized)
+    if p.is_absolute():
+        return str(p)
+    return str((repo_root / normalized).resolve())
 
 
 # ---------------------------------------------------------------------------
@@ -587,7 +652,7 @@ def assemble_remaster_bot_command(
         argv += ["-BotName", name]
     if bot_type == "NativeExe":
         if bot_path:
-            argv += ["-ExePath", bot_path]
+            argv += ["-ExePath", resolve_bot_path(bot_path, repo_root=root)]
         exe_args = preset.get("exeArgs") or []
         if exe_args:
             # Single -ExeArgs for -File binding (repeated switches fail with "specified more than once").

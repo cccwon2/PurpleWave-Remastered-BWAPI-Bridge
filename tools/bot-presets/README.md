@@ -5,7 +5,7 @@ Named Remaster bot presets that prepare `bwapi-data` and call
 
 | Path | Role |
 |---|---|
-| `presets.json` | purplewave, krasi0, monster, simplicity, bananabrain |
+| `presets.json` | purplewave, stardust, bananabrain, krasi0, monster, simplicity |
 | `Run-Preset.ps1` | List / validate / dry-run / launch |
 | `BotPresets.Tests.ps1` | Offline PowerShell tests (no SCR) |
 
@@ -26,10 +26,15 @@ Named Remaster bot presets that prepare `bwapi-data` and call
 | Id | Name | Race | Type |
 |---|---|---|---|
 | `purplewave` | PurpleWave | Protoss | `JavaJar` |
+| `stardust` | Stardust | Protoss | `NativeExe` (`bwapi-dll-host.exe` + DLL) |
+| `bananabrain` | BananaBrain | Zerg | `NativeExe` (`bwapi-dll-host.exe` + DLL) |
 | `krasi0` | krasi0 | Terran | `NativeExe` |
 | `monster` | Monster | Zerg | `NativeExe` |
 | `simplicity` | Simplicity | Protoss | `NativeExe` |
-| `bananabrain` | BananaBrain | Zerg | `JavaJar` |
+
+GUI dropdown (`tools/gui`) surfaces **PurpleWave / Stardust / BananaBrain**. Stardust and
+BananaBrain launch `native\build-win32\Release\bwapi-dll-host.exe` with `--dll` / `--cwd`
+under `C:\Bots\<Bot>\`. See also `scripts/Start-ExternalBot.ps1`.
 
 Each preset has `name`, `race`, `botType`, `defaultPath`, `javaArgs` / `exeArgs`,
 `requiredDirs`, `notes`, `downloadHint`. Override the binary with `-BotPath`.
