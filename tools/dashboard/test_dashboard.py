@@ -13,14 +13,15 @@ import server as dash
 
 SAMPLE_LOG = """
 {"stage":"initializing","pid":1}
-{"stage":"jbwapi_unit_commands_result","revision":"jbwapi_server_v2_rc6_apm_rate_limit","frame":24,"ingress":10,"encoded":4,"rejected":0,"unsupported":0,"packets_submitted":8,"translate_rejects":0,"coords_patched":0,"sentinel_filtered":0,"deduped":5,"rate_limited":1,"select_groups":2,"dedup_window":48,"hot_rate_limit":24}
+{"stage":"jbwapi_unit_commands_result","revision":"jbwapi_server_v2_rc6_apm_rate_limit","frame":24,"ingress":10,"encoded":4,"rejected":0,"unsupported":0,"packets_submitted":8,"translate_rejects":0,"coords_patched":0,"sentinel_filtered":0,"deduped":5,"rate_limited":1,"select_groups":2,"dedup_window":48,"hot_rate_limit":24,"latency_ms":10}
 {"command_frame":24,"queued_frame":24,"source":"jbwapi_client","packet_hex":"6301cc2c0000","submitted":true}
 {"command_frame":24,"queued_frame":24,"source":"jbwapi_client","packet_hex":"60007d207d08","submitted":true}
 {"command_frame":24,"queued_frame":24,"source":"jbwapi_client","packet_hex":"610000000000","submitted":true}
 {"command_frame":24,"queued_frame":24,"source":"jbwapi_client","packet_hex":"1f4000","submitted":true}
-{"stage":"jbwapi_unit_commands_result","revision":"jbwapi_server_v2_rc6_apm_rate_limit","frame":48,"ingress":20,"encoded":6,"rejected":0,"unsupported":0,"packets_submitted":12,"translate_rejects":0,"coords_patched":0,"sentinel_filtered":0,"deduped":12,"rate_limited":2,"select_groups":3,"dedup_window":48,"hot_rate_limit":24}
+{"stage":"jbwapi_unit_commands_result","revision":"jbwapi_server_v2_rc6_apm_rate_limit","frame":48,"ingress":20,"encoded":6,"rejected":0,"unsupported":0,"packets_submitted":12,"translate_rejects":0,"coords_patched":0,"sentinel_filtered":0,"deduped":12,"rate_limited":2,"select_groups":3,"dedup_window":48,"hot_rate_limit":24,"latency_ms":40}
 {"command_frame":48,"packet_hex":"6301aabb","submitted":true}
 {"command_frame":48,"packet_hex":"0c1234","submitted":true}
+{"stage":"native_fault","frame":48,"note":"demo fault"}
 {"stage":"match_end","frame":48,"winner":true,"packets_submitted":20}
 """.strip()
 
@@ -31,6 +32,18 @@ SAMPLE_HISTORY = """timestamp,map,opponent,result,frames,packets_submitted,revis
 2026-11-28T17:20:00,Benzene,Terran,loss,9800,51000,rc6,
 2026-11-28T18:01:00,Fighting Spirit,Zerg,win,14500,82000,rc6,demo
 2026-11-28T18:30:00,Python,Zerg,draw,100,10,rc6,
+"""
+
+SAMPLE_INI = """[pluto]
+speed_ms=0
+dedup_window_frames=36
+hot_rate_limit_frames=12
+log_verbosity=2
+pause_bot_commands=0
+log_max_kb=8192
+
+[other]
+keep=yes
 """
 
 
@@ -91,6 +104,15 @@ class ParseLogTests(unittest.TestCase):
         self.assertIn("Move / RC_Position", labels)
         self.assertTrue(len(agg["apm"]["series"]) >= 1)
         self.assertTrue(agg["apm"]["current"] > 0)
+        self.assertIn(24, agg["prod_frames"])
+        self.assertIn(48, agg["prod_frames"])
+        kinds = {e["kind"] for e in agg["events"]}
+        self.assertIn("prod", kinds)
+        self.assertIn("error", kinds)
+        self.assertIsNotNone(agg["latency"])
+        assert agg["latency"] is not None
+        self.assertEqual(agg["latency"]["count"], 2)
+        self.assertEqual(agg["latency"]["max"], 40.0)
 
 
 class HistoryTests(unittest.TestCase):
@@ -110,6 +132,167 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(hist["recent"], [])
 
 
+class AlertTests(unittest.TestCase):
+    def test_apm_high(self) -> None:
+        alerts = dash.compute_alerts(6120.5, 100, [], 0.0)
+        ids = {a["id"] for a in alerts}
+        self.assertIn("apm_high", ids)
+        self.assertNotIn("frame_stall", ids)
+        self.assertNotIn("prod_stall", ids)
+
+    def test_frame_stall(self) -> None:
+        alerts = dash.compute_alerts(100.0, 100, [], 10.5)
+        ids = {a["id"] for a in alerts}
+        self.assertIn("frame_stall", ids)
+
+    def test_prod_stall_after_minute_five(self) -> None:
+        max_frame = dash.PROD_STALL_AFTER_FRAME + 100
+        # Prod only early — outside last 2 minutes.
+        early = [100, 200]
+        alerts = dash.compute_alerts(100.0, max_frame, early, 0.0)
+        ids = {a["id"] for a in alerts}
+        self.assertIn("prod_stall", ids)
+
+    def test_no_prod_stall_when_recent_train(self) -> None:
+        max_frame = dash.PROD_STALL_AFTER_FRAME + 100
+        recent = [max_frame - 10]
+        alerts = dash.compute_alerts(100.0, max_frame, recent, 0.0)
+        ids = {a["id"] for a in alerts}
+        self.assertNotIn("prod_stall", ids)
+
+    def test_no_prod_stall_before_minute_five(self) -> None:
+        alerts = dash.compute_alerts(100.0, 1000, [], 0.0)
+        ids = {a["id"] for a in alerts}
+        self.assertNotIn("prod_stall", ids)
+
+
+class LatencyTests(unittest.TestCase):
+    def test_percentiles(self) -> None:
+        samples = [{"frame": i, "latency_ms": float(i)} for i in range(1, 21)]
+        stats = dash.latency_stats(samples)
+        assert stats is not None
+        self.assertEqual(stats["count"], 20)
+        self.assertEqual(stats["max"], 20.0)
+        self.assertGreaterEqual(stats["p95"], stats["p50"])
+        self.assertIsNone(dash.latency_stats([]))
+
+
+class ConfigTests(unittest.TestCase):
+    def test_api_to_ini_mapping(self) -> None:
+        self.assertEqual(
+            dash.API_TO_INI["hot_command_rate_limit_frames"], "hot_rate_limit_frames"
+        )
+        self.assertEqual(dash.API_TO_INI["log_verbose"], "log_verbosity")
+        self.assertEqual(dash.API_TO_INI["dedup_window_frames"], "dedup_window_frames")
+        self.assertEqual(dash.API_TO_INI["pause_bot_commands"], "pause_bot_commands")
+
+    def test_read_write_ini(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "bridge.ini"
+            path.write_text(SAMPLE_INI, encoding="utf-8")
+            cfg = dash.read_bridge_ini(path)
+            self.assertEqual(cfg["hot_command_rate_limit_frames"], 12)
+            self.assertEqual(cfg["dedup_window_frames"], 36)
+            self.assertEqual(cfg["log_verbose"], 2)
+            self.assertFalse(cfg["pause_bot_commands"])
+            self.assertFalse(cfg["missing"])
+
+            updated = dash.write_bridge_ini(
+                path,
+                {
+                    "hot_command_rate_limit_frames": 24,
+                    "dedup_window_frames": 48,
+                    "log_verbose": 1,
+                    "pause_bot_commands": True,
+                },
+            )
+            self.assertEqual(updated["hot_command_rate_limit_frames"], 24)
+            self.assertEqual(updated["log_verbose"], 1)
+            self.assertTrue(updated["pause_bot_commands"])
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("hot_rate_limit_frames=24", text)
+            self.assertIn("log_verbosity=1", text)
+            self.assertIn("pause_bot_commands=1", text)
+            self.assertIn("dedup_window_frames=48", text)
+            self.assertIn("[other]", text)
+            self.assertIn("keep=yes", text)
+            self.assertIn("log_max_kb=8192", text)
+
+    def test_missing_ini_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "missing.ini"
+            cfg = dash.read_bridge_ini(path)
+            self.assertTrue(cfg["missing"])
+            self.assertEqual(cfg["dedup_window_frames"], 48)
+            self.assertEqual(cfg["hot_command_rate_limit_frames"], 24)
+
+    def test_validate_rejects_unknown(self) -> None:
+        updates, err = dash.validate_config_updates({"nope": 1})
+        self.assertIsNone(updates)
+        self.assertIn("unknown", err or "")
+
+    def test_demo_config_memory_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "should_not_create.ini"
+            state = dash.DashboardState(
+                Path(td) / "log",
+                Path(td) / "hist",
+                tail_kb=64,
+                demo=True,
+                config_path=cfg_path,
+            )
+            before = state.get_config()
+            self.assertTrue(before["demo"])
+            after = state.set_config(
+                {
+                    "hot_command_rate_limit_frames": 99,
+                    "log_verbose": 2,
+                    "pause_bot_commands": True,
+                }
+            )
+            self.assertEqual(after["hot_command_rate_limit_frames"], 99)
+            self.assertTrue(after["pause_bot_commands"])
+            self.assertFalse(cfg_path.exists())
+
+
+class EventFeedTests(unittest.TestCase):
+    def test_event_cap_and_kinds(self) -> None:
+        lines = ['{"stage":"initializing","pid":1}']
+        for i in range(60):
+            lines.append(
+                '{"stage":"jbwapi_unit_commands_result","frame":%d,"ingress":1,'
+                '"encoded":1,"deduped":0,"rate_limited":0,"packets_submitted":1}'
+                % (i + 1)
+            )
+        agg = dash.parse_bridge_log("\n".join(lines))
+        self.assertLessEqual(len(agg["events"]), dash.EVENT_LIMIT)
+        self.assertTrue(all(e["kind"] in ("info", "prod", "error") for e in agg["events"]))
+
+
+class FrameStallStateTests(unittest.TestCase):
+    def test_stall_accumulates_with_clock(self) -> None:
+        times = iter([100.0, 105.0, 111.0])
+
+        def clock() -> float:
+            return next(times)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            log = root / "bridge.log"
+            hist = root / "history.csv"
+            log.write_text(SAMPLE_LOG, encoding="utf-8")
+            hist.write_text(SAMPLE_HISTORY, encoding="utf-8")
+            state = dash.DashboardState(
+                log, hist, tail_kb=64, demo=False, clock=clock
+            )
+            s1 = state.snapshot()
+            self.assertNotIn("frame_stall", {a["id"] for a in s1["alerts"]})
+            s2 = state.snapshot()
+            self.assertNotIn("frame_stall", {a["id"] for a in s2["alerts"]})
+            s3 = state.snapshot()
+            self.assertIn("frame_stall", {a["id"] for a in s3["alerts"]})
+
+
 class DemoSnapshotTests(unittest.TestCase):
     def test_demo_keys(self) -> None:
         snap = dash.demo_snapshot()
@@ -124,6 +307,9 @@ class DemoSnapshotTests(unittest.TestCase):
             "history",
             "replay",
             "replay_missing",
+            "alerts",
+            "events",
+            "latency",
         ):
             self.assertIn(key, snap)
         self.assertTrue(snap["demo"])
@@ -135,6 +321,13 @@ class DemoSnapshotTests(unittest.TestCase):
         self.assertFalse(snap["replay_missing"])
         self.assertIn("apm", snap["replay"])
         self.assertIn("suspect_totals", snap["replay"])
+        self.assertGreaterEqual(len(snap["alerts"]), 1)
+        self.assertGreaterEqual(len(snap["events"]), 1)
+        self.assertIsNotNone(snap["latency"])
+        assert snap["latency"] is not None
+        self.assertIn("p50", snap["latency"])
+        self.assertIn("p95", snap["latency"])
+        self.assertIn("max", snap["latency"])
 
 
 class BuildSnapshotTests(unittest.TestCase):
@@ -152,6 +345,9 @@ class BuildSnapshotTests(unittest.TestCase):
             self.assertEqual(snap["history"]["wins"], 3)
             self.assertTrue(snap["replay_missing"])
             self.assertIsNone(snap["replay"])
+            self.assertIn("alerts", snap)
+            self.assertIn("events", snap)
+            self.assertIsNotNone(snap["latency"])
             # Round-trip JSON for API shape
             json.dumps(snap)
 
@@ -168,6 +364,8 @@ class BuildSnapshotTests(unittest.TestCase):
             self.assertTrue(snap["history_missing"])
             self.assertEqual(snap["apm"]["series"], [])
             self.assertTrue(snap["replay_missing"])
+            self.assertEqual(snap["events"], [])
+            self.assertIsNone(snap["latency"])
 
     def test_replay_report_loaded(self) -> None:
         with tempfile.TemporaryDirectory() as td:

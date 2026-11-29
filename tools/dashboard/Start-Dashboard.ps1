@@ -19,6 +19,7 @@ param(
     [int]$Port = 8765,
     [string]$Log = "",
     [string]$History = "",
+    [string]$Config = "",
     [string]$RepoRoot = "",
     [switch]$Demo,
     [ValidateRange(1, 65536)]
@@ -55,6 +56,7 @@ $argv = @(
 if ($Demo) { $argv += "--demo" }
 if ($Log) { $argv += @("--log", $Log) }
 if ($History) { $argv += @("--history", $History) }
+if ($Config) { $argv += @("--config", $Config) }
 if ($RepoRoot) { $argv += @("--repo-root", $RepoRoot) }
 
 Write-Host "Starting dashboard → http://${HostAddress}:${Port}/"
