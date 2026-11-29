@@ -352,13 +352,16 @@ void Server::check_for_connections(FILE* log) {
   if (err != ERROR_PIPE_CONNECTED) return;
 
   connected_ = true;
+  first_frame_done_pending_ = true;
   // Keep PIPE_NOWAIT so read_frame_code can enforce client_wait_ms.
   set_pipe_wait(false);
   update_keepalive();
   if (log) {
     std::fprintf(log,
-        "{\"stage\":\"jbwapi_client_connected\",\"revision\":\"%s\",\"pid\":%lu,\"game_table_index\":%d}\n",
-        revision, static_cast<unsigned long>(server_pid_), game_table_index_);
+        "{\"stage\":\"jbwapi_client_connected\",\"revision\":\"%s\",\"pid\":%lu,\"game_table_index\":%d,"
+        "\"first_frame_wait_ms\":%lu}\n",
+        revision, static_cast<unsigned long>(server_pid_), game_table_index_,
+        static_cast<unsigned long>(first_frame_client_wait_ms));
     std::fflush(log);
   }
 }
@@ -373,6 +376,7 @@ void Server::disconnect_client(FILE* log, const char* reason) {
     set_pipe_wait(false);
   }
   connected_ = false;
+  first_frame_done_pending_ = false;
   update_keepalive();
   if (log) {
     std::fprintf(log,
@@ -387,6 +391,19 @@ void Server::set_client_ingress_handler(ClientIngressHandler handler, void* user
   ingress_user_ = user;
 }
 
+bool Server::frame_has_match_start() const {
+  if (!data_) return false;
+  for (int i = 0; i < data_->eventCount; ++i) {
+    if (data_->events[i].type == BWAPI::EventType::MatchStart) return true;
+  }
+  return false;
+}
+
+DWORD Server::frame_done_wait_ms(bool allow_first_frame_extension) const {
+  if (allow_first_frame_extension) return first_frame_client_wait_ms;
+  return config_.client_wait_ms;
+}
+
 void Server::service_menu(FILE* log) {
   if (!running_) return;
   update_keepalive();
@@ -397,7 +414,10 @@ void Server::service_menu(FILE* log) {
     disconnect_client(log, "menu_frame_ready_write_failed");
     return;
   }
-  if (!read_frame_code(1, config_.client_wait_ms, log, "menu_frame_done")) {
+  const bool extend_first = first_frame_done_pending_;
+  const DWORD wait_ms = frame_done_wait_ms(extend_first);
+  first_frame_done_pending_ = false;
+  if (!read_frame_code(1, wait_ms, log, "menu_frame_done")) {
     disconnect_client(log, "menu_frame_done_timeout_or_drop");
     return;
   }
@@ -479,7 +499,12 @@ bool Server::publish_frame(FILE* log) {
     disconnect_client(log, "frame_ready_write_failed");
     return false;
   }
-  if (!read_frame_code(1, config_.client_wait_ms, log, "frame_done")) {
+  // BWEM / onStart can exceed default_client_wait_ms on MatchStart or the first
+  // ACK after connect; later frames keep the configured (default 3s) deadline.
+  const bool extend_first = first_frame_done_pending_ || frame_has_match_start();
+  const DWORD wait_ms = frame_done_wait_ms(extend_first);
+  first_frame_done_pending_ = false;
+  if (!read_frame_code(1, wait_ms, log, "frame_done")) {
     disconnect_client(log, "frame_done_timeout_or_drop");
     return false;
   }

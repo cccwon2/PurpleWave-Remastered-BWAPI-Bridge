@@ -11,17 +11,19 @@
 
 namespace jbwapi_server {
 
-// v2_rc10_events_map_audit: EventData emit order vs BWAPI 4.4 GameUnits/
-// GameUpdate (Create/Complete/Discover/Show/Hide/Evade/Destroy, NukeDetect,
-// PlayerLeft, MatchFrame on start frame) + map/vision tile decode + start
-// tile (pixel-64,-48)/32; regions1 one-island shim retained.
-// Retains rc9 snapshot fill, rc8 ID tables, rc7 TrainFighter, rc6 APM.
-inline constexpr const char* revision = "jbwapi_server_v2_rc10_events_map_audit";
+// v2_rc11_first_frame_wait: MatchStart / first frame_done after connect use
+// 30s so BWEM-heavy onStart (Stardust/BananaBrain) can finish; later frames
+// keep default_client_wait_ms. Retains rc10 events/map audit, rc9 snapshot
+// fill, rc8 ID tables, rc7 TrainFighter, rc6 APM.
+inline constexpr const char* revision = "jbwapi_server_v2_rc11_first_frame_wait";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,
 // not a redefinition of normal BWAPI frame semantics while the client responds.
 inline constexpr DWORD default_client_wait_ms = 3000;
+// First MatchStart-containing frame (or first frame_done after connect) may
+// spend many seconds in client onStart / BWEM init before ACK.
+inline constexpr DWORD first_frame_client_wait_ms = 30000;
 
 // Called after client frame-done ACK, before ingress clear. May read
 // commandCount / unitCommandCount / strings and submit SCR packets.
@@ -112,6 +114,8 @@ private:
   bool running_ = false;
   bool connected_ = false;
   bool table_slot_published_ = false;
+  // True from client connect until the next frame_done wait completes/fails.
+  bool first_frame_done_pending_ = false;
   DWORD server_pid_ = 0;
   int game_table_index_ = -1;
   HANDLE game_table_mapping_ = nullptr;
@@ -127,6 +131,8 @@ private:
   void set_pipe_wait(bool wait);
   bool write_frame_code(int code);
   bool read_frame_code(int expected, DWORD timeout_ms, FILE* log, const char* stage);
+  bool frame_has_match_start() const;
+  DWORD frame_done_wait_ms(bool allow_first_frame_extension) const;
   void clear_game_table_row();
   int find_table_slot(FILE* log);  // own / empty / dead-stale only; -1 if none
   static bool process_alive(DWORD pid);
