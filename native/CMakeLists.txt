@@ -112,6 +112,34 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(jbwapi-unit-commands-test)
   add_test(NAME jbwapi-unit-commands COMMAND jbwapi-unit-commands-test)
 
+  # Offline command_translation (encode → Remaster translate) for boundary/fuzz.
+  # Host builds already have command_translation; otherwise compile commands.cpp here.
+  if(NOT TARGET command_translation)
+    add_library(command_translation STATIC src/commands.cpp)
+    target_include_directories(command_translation PUBLIC "${SRC}")
+    jbwapi_msvc_warnings(command_translation)
+  endif()
+
+  # Remaster encode/translate boundary: extreme coords, bad IDs, select overflow.
+  add_executable(remaster-encode-boundary-test tests/remaster_encode_boundary_test.cpp)
+  target_include_directories(remaster-encode-boundary-test PRIVATE "${SRC}")
+  target_link_libraries(remaster-encode-boundary-test PRIVATE command_translation)
+  jbwapi_msvc_warnings(remaster-encode-boundary-test)
+  add_test(NAME remaster-encode-boundary COMMAND remaster-encode-boundary-test)
+
+  # Dedup / hot rate-limit stress (hundreds/frame, window edge, distinct units).
+  add_executable(command-dedup-rate-stress-test tests/command_dedup_rate_stress_test.cpp)
+  target_include_directories(command-dedup-rate-stress-test PRIVATE "${SRC}")
+  jbwapi_msvc_warnings(command-dedup-rate-stress-test)
+  add_test(NAME command-dedup-rate-stress COMMAND command-dedup-rate-stress-test)
+
+  # Deterministic fuzz seed=1337, 10k random UnitCommands through encode+translate.
+  add_executable(unit-command-fuzz-test tests/unit_command_fuzz_test.cpp)
+  target_include_directories(unit-command-fuzz-test PRIVATE "${SRC}")
+  target_link_libraries(unit-command-fuzz-test PRIVATE command_translation)
+  jbwapi_msvc_warnings(unit-command-fuzz-test)
+  add_test(NAME unit-command-fuzz COMMAND unit-command-fuzz-test)
+
   # Mirrored UCT/UT/Ord/Tech/Upgrade ids vs vendored BWAPI 4.4 headers.
   add_executable(bwapi44-id-tables-test tests/bwapi44_id_tables_test.cpp)
   target_include_directories(bwapi44-id-tables-test PRIVATE "${SRC}" "${BW}/include")
