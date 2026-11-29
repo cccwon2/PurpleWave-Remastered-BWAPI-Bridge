@@ -116,6 +116,33 @@ pwsh -NoProfile -File scripts\Run-MatchSeries.ps1 -WhatIf -Games 2 -SeriesName m
   -MockBridgeLogs 'src\test\powershell\fixtures\sample-bridge.log.txt;src\test\powershell\fixtures\sample-bridge-loss.log.txt'
 ```
 
+### 도구 스위트 (`tools/`)
+
+GUI 컨트롤 패널, 통합 웹 허브, 인게임 HUD 오버레이, 리플레이 분석기, 리그전 엔진, 릴리스 패키징까지 전체 운영 도구가 `tools/` 아래 모듈별로 분리되어 있습니다.
+
+```powershell
+# 1. 데스크톱 GUI 컨트롤 패널 (데모 모드로 먼저 화면 확인)
+pwsh -File .\tools\gui\Start-Gui.ps1 -Demo
+
+# 2. 실전 GUI 실행
+pwsh -File .\tools\gui\Start-Gui.ps1
+
+# 3. 통합 오퍼레이션 허브 (웹 대시보드 + 리포트 + 진단 + 리그 원스톱)
+pwsh -File .\tools\hub\Start-Hub.ps1
+```
+
+| 폴더 | 역할 | 주요 진입점 |
+|---|---|---|
+| `tools/gui/` | Windows 데스크톱 GUI 컨트롤 패널 (실행·로그·`bridge.ini`·이력/진단 4개 탭) | `tools/gui/Start-Gui.ps1` |
+| `tools/hub/` | 통합 오퍼레이션 웹 허브 (대시보드·리포트·진단·리그 통합 UI) | `tools/hub/Start-Hub.ps1` |
+| `tools/dashboard/` | 실시간 웹 대시보드 (경보·`bridge.ini` 설정 API·라이브 이벤트 피드) | `tools/dashboard/Start-Dashboard.ps1` |
+| `tools/overlay/` | 인게임 최상단 HUD 오버레이 (연결 상태·프레임·APM·스팸/경보 표시) | `tools/overlay/Start-Overlay.ps1` |
+| `tools/replay-analyzer/` | `bridge.log` 리플레이 분석기 (스팸 탐지·매크로 스코어카드·배치/비교) | `tools/replay-analyzer/analyze_bridge_log.py` |
+| `tools/report-site/` | 정적 HTML 종합 리포트 사이트 생성기 | `tools/report-site/build_site.py` |
+| `tools/bot-presets/` | 멀티 봇 프리셋 러너 (`presets.json` 기반 Java/Native 실행) | `tools/bot-presets/Run-Preset.ps1` |
+| `tools/diagnostics/` | 환경 점검 및 이슈 리포트용 진단 번들 수집기 | `tools/diagnostics/Test-Doctor.ps1` |
+| `tools/league/` | 멀티 봇 라운드로빈 리그전·Elo 랭킹 엔진 | `tools/league/Run-League.ps1` |
+| `tools/release/` | Win32 릴리스 패키징 및 번들 검증 자동화 | `tools/release/Build-Release.ps1` |
 
 의존: `Start-RemasterBot.ps1` / `Export-MatchReport.ps1` (generic launcher PR).
 
