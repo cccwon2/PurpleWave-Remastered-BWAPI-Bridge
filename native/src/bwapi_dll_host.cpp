@@ -51,9 +51,16 @@ bool parse_args(int argc, wchar_t** argv, std::wstring* dll_path, std::wstring* 
 void dispatch_events(BWAPI::AIModule* module, bool* match_ended) {
   for (const BWAPI::Event& e : BWAPI::Broodwar->getEvents()) {
     switch (e.getType()) {
-      case BWAPI::EventType::MatchStart:
+      case BWAPI::EventType::MatchStart: {
+        const auto t0 = std::chrono::steady_clock::now();
         module->onStart();
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count();
+        std::wprintf(L"bwapi-dll-host: onStart() took %lld ms\n",
+                     static_cast<long long>(ms));
         break;
+      }
       case BWAPI::EventType::MatchEnd:
         module->onEnd(e.isWinner());
         *match_ended = true;
@@ -115,6 +122,11 @@ void dispatch_events(BWAPI::AIModule* module, bool* match_ended) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  // Unbuffered so onStart timing and connect lines appear immediately in
+  // Start-ExternalBot / rematch console captures (BWEM init can take >3s).
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  std::setvbuf(stderr, nullptr, _IONBF, 0);
+
   std::wstring dll_path;
   std::wstring cwd;
   if (!parse_args(argc, argv, &dll_path, &cwd)) {
