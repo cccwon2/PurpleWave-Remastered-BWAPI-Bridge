@@ -64,6 +64,12 @@ Assert-True ($wrapText -match 'Start-RemasterBot\.ps1') "Wrapper references Star
 Assert-True ($wrapText -match 'JavaJar') "Wrapper sets BotType JavaJar"
 Assert-True ($wrapText -match 'SyncRemasterScript') "Wrapper enables SyncRemasterScript"
 
+# Batch (.cmd) launch must use ProcessStartInfo.Arguments, not ArgumentList (\" breaks cmd /c).
+$botSrc = Get-Content -LiteralPath $startScript -Raw
+Assert-True ($botSrc -match '\$psi\.Arguments\s*=') "NativeExe batch path sets psi.Arguments"
+Assert-True ($botSrc -notmatch 'ArgumentList\.Add\(\(\$cmdParts') `
+    "NativeExe batch path does not ArgumentList.Add joined cmdParts"
+
 # --- JavaJar SkipAttach + MOCK remaster ---
 $workJar = New-TempDir
 $dumpJar = Join-Path $workJar "remaster-dump.txt"

@@ -788,9 +788,8 @@ function Invoke-NativeExeClient {
     if ($isBatch) {
         $comSpec = if ($env:ComSpec) { $env:ComSpec } else { "cmd.exe" }
         $psi.FileName = $comSpec
-        $null = $psi.ArgumentList.Add("/d")
-        $null = $psi.ArgumentList.Add("/c")
-        # Single command string: "path\to\file.cmd" arg1 arg2
+        # Do NOT use ArgumentList here: .NET escapes " as \" which cmd.exe /c mishandles.
+        # Classic cmd form: /d /c ""path\to\file.cmd" "arg1""
         $cmdParts = [System.Collections.Generic.List[string]]::new()
         $cmdParts.Add(('"{0}"' -f $exeResolved)) | Out-Null
         foreach ($a in @($ExeArgumentList)) {
@@ -799,7 +798,7 @@ function Invoke-NativeExeClient {
                 $cmdParts.Add(('"{0}"' -f $escaped)) | Out-Null
             }
         }
-        $null = $psi.ArgumentList.Add(($cmdParts -join " "))
+        $psi.Arguments = '/d /c "' + ($cmdParts -join ' ') + '"'
     }
     else {
         $psi.FileName = $exeResolved
