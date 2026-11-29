@@ -421,7 +421,7 @@ int main() {
     expect(r3.encoded == 1 && r3.deduped == 0 && !out3.empty(), "dedup after window");
   }
 
-  // Dedup: retarget (different action) always passes.
+  // Dedup: retarget across the 32px grid always passes (sub-tile = same intent).
   {
     CommandDeduper dedup;
     Cmd a, b;
@@ -430,7 +430,8 @@ int main() {
     a.x = 1;
     a.y = 1;
     b = a;
-    b.x = 2;
+    b.x = 64;  // next 32px tile — must not be treated as identical intent
+    b.y = 1;
     std::vector<uint8_t> out;
     auto r1 = encode_batch(&a, 1, out, &dedup, 10);
     auto r2 = encode_batch(&b, 1, out, &dedup, 11);
@@ -555,6 +556,106 @@ int main() {
     auto pb = encode_legacy(p);
     expect(pb[4] == 0x14 && pb[11] == static_cast<uint8_t>(UT::Protoss_Assimilator),
         "assimilator attack RightClick");
+  }
+
+  // Unit-targeted: live-patched xy that moves every frame must still dedupe
+  // (fingerprint zeros xy; target id remains authoritative).
+  {
+    CommandDeduper dedup;
+    Cmd a, b;
+    a.type = UCT::Attack_Unit;
+    a.unitIndex = 2;
+    a.targetIndex = 40;
+    a.x = 100;
+    a.y = 200;
+    b = a;
+    b.x = 108;  // target walked 8px
+    b.y = 204;
+    std::vector<uint8_t> out;
+    auto r1 = encode_batch(&a, 1, out, &dedup, 200);
+    out.clear();
+    auto r2 = encode_batch(&b, 1, out, &dedup, 205);
+    expect(r1.encoded == 1 && r1.deduped == 0, "attack_unit first submit");
+    expect(r2.encoded == 0 && r2.deduped == 1, "attack_unit xy jitter deduped");
+    // Retarget to a different unit must pass.
+    Cmd c = a;
+    c.targetIndex = 41;
+    c.x = 100;
+    c.y = 200;
+    out.clear();
+    auto r3 = encode_batch(&c, 1, out, &dedup, 206);
+    expect(r3.encoded == 1 && r3.deduped == 0, "attack_unit retarget allowed");
+  }
+
+  // Right_Click_Unit / Gather-style: mineral pos patch jitter still dedupes.
+  {
+    CommandDeduper dedup;
+    Cmd a, b;
+    a.type = UCT::Right_Click_Unit;
+    a.unitIndex = 0;
+    a.targetIndex = 50;
+    a.targetType = 176;
+    a.x = 1500;
+    a.y = 1600;
+    b = a;
+    b.x = 1501;
+    b.y = 1599;
+    std::vector<uint8_t> out;
+    auto r1 = encode_batch(&a, 1, out, &dedup, 10);
+    out.clear();
+    auto r2 = encode_batch(&b, 1, out, &dedup, 15);
+    expect(r1.encoded == 1 && r2.deduped == 1, "rc_unit xy jitter deduped");
+  }
+
+  // Ground Move: sub-tile micro within 32px grid dedupes; cross-tile retarget passes.
+  {
+    CommandDeduper dedup;
+    Cmd a, near, far;
+    a.type = UCT::Move;
+    a.unitIndex = 7;
+    a.x = 64;
+    a.y = 96;
+    near = a;
+    near.x = 64 + 16;  // same 32px tile
+    near.y = 96 + 8;
+    far = a;
+    far.x = 64 + 32;  // next tile
+    far.y = 96;
+    std::vector<uint8_t> out;
+    auto r1 = encode_batch(&a, 1, out, &dedup, 1);
+    out.clear();
+    auto r2 = encode_batch(&near, 1, out, &dedup, 2);
+    out.clear();
+    auto r3 = encode_batch(&far, 1, out, &dedup, 3);
+    expect(r1.encoded == 1 && r2.deduped == 1, "move sub-tile jitter deduped");
+    expect(r3.encoded == 1 && r3.deduped == 0, "move cross-tile retarget allowed");
+    // Exact submitted packet for first Move keeps unquantized coords.
+    expect(out.size() >= 10 && out[out.size() - 10] == 0x14, "move action is 0x14");
+    // r3 wrote far's exact x=96 into the stream (last action).
+    const size_t ax = out.size() - 9;
+    expect(out[ax] == 96 && out[ax + 1] == 0, "submitted move keeps exact x");
+  }
+
+  // Refinery Attack_Unit (RightClick path) still dedupes under xy jitter.
+  {
+    CommandDeduper dedup;
+    Cmd a, b;
+    a.type = UCT::Attack_Unit;
+    a.unitIndex = 2;
+    a.targetIndex = 9;
+    a.x = 1200;
+    a.y = 1400;
+    a.unitType = UT::Terran_Marine;
+    a.targetType = UT::Terran_Refinery;
+    b = a;
+    b.x = 1208;
+    b.y = 1404;
+    std::vector<uint8_t> out;
+    auto r1 = encode_batch(&a, 1, out, &dedup, 300);
+    out.clear();
+    auto r2 = encode_batch(&b, 1, out, &dedup, 305);
+    expect(r1.encoded == 1 && r1.deduped == 0, "refinery attack first submit");
+    expect(r2.encoded == 0 && r2.deduped == 1, "refinery attack xy jitter deduped");
   }
 
   if (failures) {

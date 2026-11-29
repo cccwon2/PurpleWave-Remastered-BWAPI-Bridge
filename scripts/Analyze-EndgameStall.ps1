@@ -108,12 +108,20 @@ $endgameDiagCount = 0
 $cmdDetailMove = 0
 $packetsSubmitted = 0
 $unitCmdResultFrames = 0
+$dedupedSum = 0
+$ingressSum = 0
+$encodedSum = 0
+$selectGroupsSum = 0
+$revisionSeen = $null
 
 foreach ($row in $objects) {
     if (-not (Test-InWindow -Frame $row.Frame)) { continue }
     $o = $row.Obj
     $stage = $null
     if ($null -ne $o.PSObject.Properties["stage"]) { $stage = [string]$o.stage }
+    if ($null -eq $revisionSeen -and $null -ne $o.PSObject.Properties["revision"]) {
+        $revisionSeen = [string]$o.revision
+    }
 
     if ($stage -eq "jbwapi_endgame_diag") {
         $endgameDiagCount++
@@ -169,6 +177,18 @@ foreach ($row in $objects) {
         if ($null -ne $o.PSObject.Properties["packets_submitted"]) {
             $packetsSubmitted += [int]$o.packets_submitted
         }
+        if ($null -ne $o.PSObject.Properties["deduped"]) {
+            $dedupedSum += [int]$o.deduped
+        }
+        if ($null -ne $o.PSObject.Properties["ingress"]) {
+            $ingressSum += [int]$o.ingress
+        }
+        if ($null -ne $o.PSObject.Properties["encoded"]) {
+            $encodedSum += [int]$o.encoded
+        }
+        if ($null -ne $o.PSObject.Properties["select_groups"]) {
+            $selectGroupsSum += [int]$o.select_groups
+        }
     }
     elseif ($stage -eq "jbwapi_match_end_published") {
         $matchEndPublished = $true
@@ -219,7 +239,12 @@ $summary = [ordered]@{
         cmd_detail_move    = $cmdDetailMove
         packets_submitted  = $packetsSubmitted
         unit_cmd_result_n  = $unitCmdResultFrames
+        ingress_sum        = $ingressSum
+        encoded_sum        = $encodedSum
+        deduped_sum        = $dedupedSum
+        select_groups_sum  = $selectGroupsSum
     }
+    revision               = $revisionSeen
     repeatedTargetCoords   = $repeatedTop
     enemyBuildingsLast     = $enemyBuildingLast
     enemyBuildingSamples   = @($enemySamples | Select-Object -Last 8)
@@ -244,14 +269,28 @@ if (($attackMove + $attackUnit) -eq 0 -and $null -ne $enemyBuildingLast -and $en
 if ($endgameDiagCount -eq 0) {
     [void]$summary.stallHints.Add("no_jbwapi_endgame_diag_in_window_use_older_log_stages")
 }
+if ($ingressSum -ge 100 -and $dedupedSum -eq 0 -and $unitCmdResultFrames -gt 0) {
+    [void]$summary.stallHints.Add("high_ingress_but_deduped_sum_zero_check_revision_or_volatile_fp")
+}
+if ($revisionSeen -and ($revisionSeen -notmatch "dedup")) {
+    [void]$summary.stallHints.Add("revision_lacks_dedup_token_stale_dll?")
+}
 
 Write-Host "Analyze-EndgameStall"
 Write-Host ("  log: {0}" -f $summary.bridgeLog)
+Write-Host ("  revision: {0}" -f $(if ($revisionSeen) { $revisionSeen } else { "<none>" }))
 Write-Host ("  frame window: [{0} .. {1}] (~{2} min at {3} fps)" -f $minFrame, $maxFrame, $windowMinutesApprox, $fps)
 Write-Host ("  rates: AttackMove={0} AttackUnit={1} Move={2} RC_Pos={3} RC_Unit={4} sentinel_xy={5}" -f `
         $attackMove, $attackUnit, $moveN, $rcPos, $rcUnit, $sentinelXy)
 Write-Host ("  packets: RC(0x60)={0} targeted(0x61)={1} submitted_sum={2} endgame_diag_lines={3}" -f `
         $packetRc, $packetTargeted, $packetsSubmitted, $endgameDiagCount)
+Write-Host ("  unit_cmd_result: frames={0} ingress_sum={1} encoded_sum={2} deduped_sum={3} select_groups_sum={4}" -f `
+        $unitCmdResultFrames, $ingressSum, $encodedSum, $dedupedSum, $selectGroupsSum)
+if ($ingressSum -gt 0) {
+    $dedupPct = [Math]::Round(100.0 * $dedupedSum / $ingressSum, 1)
+    $submitPerIngress = [Math]::Round(($packetsSubmitted * 1.0) / $ingressSum, 3)
+    Write-Host ("  dedup_ratio: deduped/ingress={0}%  packets_submitted/ingress={1}" -f $dedupPct, $submitPerIngress)
+}
 if ($null -ne $enemyBuildingLast) {
     Write-Host ("  enemy_buildings(last diag)={0} @ frame {1}" -f $enemyBuildingLast.Count, $enemyBuildingLast.Frame)
 }
