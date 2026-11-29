@@ -13,12 +13,13 @@ import argparse
 import csv
 import io
 import json
+import os
 import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type
 from urllib.parse import urlparse
 
 FPS = 24
@@ -1258,6 +1259,42 @@ def make_handler(state: DashboardState):
     return Handler
 
 
+class DashboardHTTPServer(ThreadingHTTPServer):
+    """Threading HTTP server.
+
+    On Windows, SO_REUSEADDR can bind a port that another process already owns
+    and yield silent ERR_EMPTY_RESPONSE. Keep reuse enabled elsewhere (HTTPServer
+    default) so TIME_WAIT restarts still work on Unix.
+    """
+
+    allow_reuse_address = os.name != "nt"
+
+
+def create_dashboard_server(
+    host: str,
+    port: int,
+    handler: Type[BaseHTTPRequestHandler],
+    *,
+    max_tries: int = 10,
+) -> Tuple[DashboardHTTPServer, int]:
+    """Bind the first free port in ``[port, port + max_tries)``.
+
+    Raises the last OSError if every candidate fails.
+    """
+    if max_tries < 1:
+        raise ValueError("max_tries must be >= 1")
+    last_err: Optional[OSError] = None
+    for offset in range(max_tries):
+        candidate = port + offset
+        try:
+            server = DashboardHTTPServer((host, candidate), handler)
+            return server, int(server.server_address[1])
+        except OSError as exc:
+            last_err = exc
+    assert last_err is not None
+    raise last_err
+
+
 def parse_args(argv: Optional[Iterable[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="PurpleWave bridge live dashboard")
     p.add_argument("--host", default=DEFAULT_HOST)
@@ -1305,10 +1342,20 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         config_path,
     )
     handler = make_handler(state)
-    server = ThreadingHTTPServer((args.host, args.port), handler)
+    try:
+        server, bound_port = create_dashboard_server(args.host, args.port, handler)
+    except OSError as exc:
+        end = args.port + 9
+        print(
+            f"failed to bind {args.host}:{args.port}..{end}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1
     mode = "demo" if args.demo else "live"
+    # Print only after a successful bind so GUI URL discovery sees the real port.
     print(
-        f"bridge dashboard ({mode}) http://{args.host}:{args.port}/",
+        f"bridge dashboard ({mode}) http://{args.host}:{bound_port}/",
         flush=True,
     )
     if not args.demo:

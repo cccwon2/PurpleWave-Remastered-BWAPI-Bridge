@@ -4,9 +4,13 @@
 from __future__ import annotations
 
 import json
+import os
+import socket
 import tempfile
 import unittest
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from unittest import mock
 
 import server as dash
 
@@ -403,6 +407,66 @@ class BuildSnapshotTests(unittest.TestCase):
             self.assertFalse(snap["replay_missing"])
             self.assertEqual(snap["replay"]["map"], "Python")
             self.assertEqual(snap["replay"]["apm"]["replay_apm"], 100)
+
+
+class _QuietHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, fmt: str, *args) -> None:  # noqa: ARG002
+        return
+
+
+class ServerBindTests(unittest.TestCase):
+    def test_allow_reuse_address_matches_platform(self) -> None:
+        self.assertEqual(dash.DashboardHTTPServer.allow_reuse_address, os.name != "nt")
+
+    def test_create_dashboard_server_binds_requested_port(self) -> None:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        server, bound = dash.create_dashboard_server(
+            "127.0.0.1", port, _QuietHandler, max_tries=1
+        )
+        try:
+            self.assertEqual(bound, port)
+        finally:
+            server.server_close()
+
+    def test_create_dashboard_server_falls_back_when_busy(self) -> None:
+        occupied = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen(1)
+        port = occupied.getsockname()[1]
+        prev = dash.DashboardHTTPServer.allow_reuse_address
+        dash.DashboardHTTPServer.allow_reuse_address = False
+        try:
+            server, bound = dash.create_dashboard_server(
+                "127.0.0.1", port, _QuietHandler, max_tries=10
+            )
+            try:
+                self.assertNotEqual(bound, port)
+                self.assertGreaterEqual(bound, port + 1)
+                self.assertLessEqual(bound, port + 9)
+            finally:
+                server.server_close()
+        finally:
+            dash.DashboardHTTPServer.allow_reuse_address = prev
+            occupied.close()
+
+    def test_create_dashboard_server_raises_when_all_ports_busy(self) -> None:
+        with mock.patch.object(
+            dash,
+            "DashboardHTTPServer",
+            side_effect=OSError(98, "Address already in use"),
+        ):
+            with self.assertRaises(OSError):
+                dash.create_dashboard_server(
+                    "127.0.0.1", 8765, _QuietHandler, max_tries=10
+                )
 
 
 if __name__ == "__main__":
