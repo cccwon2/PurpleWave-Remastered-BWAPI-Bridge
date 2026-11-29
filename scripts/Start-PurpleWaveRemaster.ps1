@@ -552,6 +552,10 @@ if (-not (Test-Path -LiteralPath $GameWorkingDirectory -PathType Container)) {
 # Rematch loop: PurpleWave Java often exits on MATCH_ENDED (broken pipe / winerr 109)
 # while SCR + bridge stay up waiting for game 2. Default: restart Run-Remaster while SCR alive.
 # -SingleMatch: one shot. Ctrl+C: clean stop (no further restart).
+#
+# CRITICAL: Run-Remaster.ps1 must block until its java.exe exits (WaitForExit) and refuse a
+# duplicate jar client. Fire-and-forget Start caused run 2..N every ~RematchRestartDelayMs
+# with many JVMs fighting bwapi_pipe ("모든 파이프 인스턴스가 사용 중입니다").
 $script:testAliveBudget = $TestAliveAfterExits
 $script:userCancel = $false
 $cancelHandler = $null
@@ -587,6 +591,7 @@ try {
             Write-Host ("Rematch: restarting Run-Remaster (run {0})..." -f $runIndex)
         }
 
+        # Synchronous: & waits for Run-Remaster.ps1; that script waits for java (do not background).
         & pwsh -NoProfile -File $remasterScript `
             -JavaPath $resolvedJava `
             -GameWorkingDirectory $GameWorkingDirectory `
