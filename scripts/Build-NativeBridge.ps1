@@ -5,11 +5,21 @@
 .DESCRIPTION
   Configures cmake -S native -B native/build-win32 -A Win32, builds Release,
   runs ctest -C Release, then prints pluto-scr.dll path / size / SHA-256.
-  Requires Visual Studio C++ x86 tools and PowerShell 7+. No live SCR injection.
+  Locates cmake from PATH, then VS-bundled CMake, then
+  "%ProgramFiles%\CMake\bin\cmake.exe". ctest is taken from the same bin
+  directory when present. Requires Visual Studio C++ x86 tools and PowerShell 7+.
+  No live SCR injection. Does not build or run the Java Probe.
+
+.PARAMETER BuildDirectory
+  CMake binary directory (default: <repo>/native/build-win32).
+
+.PARAMETER ResolveToolsOnly
+  Resolve and print cmake/ctest paths, then exit 0 without configuring or building.
 #>
 [CmdletBinding()]
 param(
-    [string]$BuildDirectory = ""
+    [string]$BuildDirectory = "",
+    [switch]$ResolveToolsOnly
 )
 
 Set-StrictMode -Version Latest
@@ -61,6 +71,51 @@ function Assert-PeWin32 {
     }
 }
 
+function Resolve-CMakeExe {
+    <#
+    .SYNOPSIS
+      Prefer PATH cmake; if missing, VS-bundled cmake, then Program Files CMake.
+    #>
+    param(
+        [string]$VsInstallPath = ""
+    )
+
+    $cmd = Get-Command cmake -ErrorAction SilentlyContinue
+    if ($null -ne $cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) {
+        return [pscustomobject]@{ Path = $cmd.Source; Source = "PATH" }
+    }
+
+    if ($VsInstallPath) {
+        $vsCmake = Join-Path $VsInstallPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+        if (Test-Path -LiteralPath $vsCmake) {
+            return [pscustomobject]@{ Path = $vsCmake; Source = "VS-bundled" }
+        }
+    }
+
+    $programFiles = ${env:ProgramFiles}
+    if (-not $programFiles) { $programFiles = "C:\Program Files" }
+    $standalone = Join-Path $programFiles "CMake\bin\cmake.exe"
+    if (Test-Path -LiteralPath $standalone) {
+        return [pscustomobject]@{ Path = $standalone; Source = "ProgramFiles" }
+    }
+
+    return $null
+}
+
+function Resolve-CTestExe {
+    param([string]$CMakeExe)
+    if (-not $CMakeExe) { return $null }
+    $binDir = Split-Path -Parent $CMakeExe
+    $beside = Join-Path $binDir "ctest.exe"
+    if (Test-Path -LiteralPath $beside) { return $beside }
+    # Non-Windows cmake installs may use "ctest" without .exe
+    $besideNoExt = Join-Path $binDir "ctest"
+    if (Test-Path -LiteralPath $besideNoExt) { return $besideNoExt }
+    $cmd = Get-Command ctest -ErrorAction SilentlyContinue
+    if ($null -ne $cmd -and $cmd.Source) { return $cmd.Source }
+    return $null
+}
+
 Push-Location $repoRoot
 try {
     if (-not (Test-Path -LiteralPath "native/CMakeLists.txt")) {
@@ -68,27 +123,50 @@ try {
     }
 
     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (-not (Test-Path -LiteralPath $vswhere)) {
-        Write-ErrExit -Code 4 -Message "vswhere.exe not found; install Visual Studio C++ tools (x86)"
-    }
-    $vsPath = & $vswhere -latest -products '*' `
-        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
-        -property installationPath
-    if (-not $vsPath) {
-        Write-ErrExit -Code 4 -Message "Visual Studio C++ x86/x64 tools are required (MSVC Win32)"
+    $vsPath = $null
+    if (Test-Path -LiteralPath $vswhere) {
+        $vsPath = & $vswhere -latest -products '*' `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+        if ($vsPath) { $vsPath = ($vsPath | Select-Object -First 1).ToString().Trim() }
     }
 
-    $cmake = Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
-    if (-not (Test-Path -LiteralPath $cmake)) {
-        $cmd = Get-Command cmake -ErrorAction SilentlyContinue
-        if ($null -eq $cmd) {
-            Write-ErrExit -Code 5 -Message "cmake not found (VS CMake component or PATH)"
+    if (-not $ResolveToolsOnly) {
+        if (-not (Test-Path -LiteralPath $vswhere)) {
+            Write-ErrExit -Code 4 -Message "vswhere.exe not found; install Visual Studio C++ tools (x86)"
         }
-        $cmake = $cmd.Source
+        if (-not $vsPath) {
+            Write-ErrExit -Code 4 -Message "Visual Studio C++ x86/x64 tools are required (MSVC Win32)"
+        }
     }
 
-    Write-Host "VS=$vsPath"
-    Write-Host "cmake=$cmake"
+    $cmakeInfo = Resolve-CMakeExe -VsInstallPath $(if ($vsPath) { $vsPath } else { "" })
+    if ($null -eq $cmakeInfo) {
+        $pf = if (${env:ProgramFiles}) { ${env:ProgramFiles} } else { "C:\Program Files" }
+        $standaloneHint = [IO.Path]::Combine($pf, "CMake", "bin", "cmake.exe")
+        $cmakeMissing = @(
+            "cmake not found. Install one of:",
+            "  - cmake on PATH",
+            "  - Visual Studio 'C++ CMake tools for Windows'",
+            "  - CMake under '$standaloneHint'"
+        ) -join [Environment]::NewLine
+        Write-ErrExit -Code 5 -Message $cmakeMissing
+    }
+    $cmake = $cmakeInfo.Path
+    $ctest = Resolve-CTestExe -CMakeExe $cmake
+    if (-not $ctest) {
+        Write-ErrExit -Code 5 -Message "ctest not found next to cmake ($cmake) or on PATH"
+    }
+
+    Write-Host "VS=$(if ($vsPath) { $vsPath } else { '(not resolved)' })"
+    Write-Host "cmake=$cmake (source=$($cmakeInfo.Source))"
+    Write-Host "ctest=$ctest"
+
+    if ($ResolveToolsOnly) {
+        Write-Host "ResolveToolsOnly: skipping configure/build"
+        exit 0
+    }
+
     Write-Host "Configuring native Win32 → $BuildDirectory"
 
     & $cmake -S native -B $BuildDirectory -A Win32 `
@@ -103,7 +181,7 @@ try {
         Write-ErrExit -Code 7 -Message "CMake build failed ($LASTEXITCODE)"
     }
 
-    & ctest --test-dir $BuildDirectory -C Release --output-on-failure
+    & $ctest --test-dir $BuildDirectory -C Release --output-on-failure
     if ($LASTEXITCODE -ne 0) {
         Write-ErrExit -Code 8 -Message "ctest failed ($LASTEXITCODE)"
     }
