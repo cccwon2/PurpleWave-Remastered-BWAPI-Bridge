@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "gamesPerPairing": 20,
+  "maps": [
+    "(2)Benzene",
+    "(2)Destination",
+    "(2)Heartbreak Ridge",
+    "(4)Fighting Spirit"
+  ],
+  "elo": {
+    "initial": 1500,
+    "k": 32
+  },
+  "regression": {
+    "winrateDropPp": 15,
+    "apmMultiplier": 2.0
+  },
+  "baseline": {
+    "purplewave": { "winrate": 0.55, "avgApm": 1200 },
+    "krasi0": { "winrate": 0.50, "avgApm": 900 },
+    "monster": { "winrate": 0.48, "avgApm": 1100 },
+    "simplicity": { "winrate": 0.45, "avgApm": 800 }
+  },
+  "bots": [
+    {
+      "id": "purplewave",
+      "name": "PurpleWave",
+      "race": "Protoss",
+      "botType": "JavaJar",
+      "path": "C:\\Bots\\PurpleWave\\PurpleWave.jar",
+      "javaArgs": ["-Xmx1024m", "-Dpurplewave.jbwapi.sync=true"],
+      "exeArgs": []
+    },
+    {
+      "id": "krasi0",
+      "name": "krasi0",
+      "race": "Terran",
+      "botType": "NativeExe",
+      "path": "C:\\Bots\\krasi0\\krasi0.exe",
+      "javaArgs": [],
+      "exeArgs": []
+    },
+    {
+      "id": "monster",
+      "name": "Monster",
+      "race": "Zerg",
+      "botType": "NativeExe",
+      "path": "C:\\Bots\\Monster\\Monster.exe",
+      "javaArgs": [],
+      "exeArgs": []
+    },
+    {
+      "id": "simplicity",
+      "name": "Simplicity",
+      "race": "Protoss",
+      "botType": "NativeExe",
+      "path": "C:\\Bots\\Simplicity\\Simplicity.exe",
+      "javaArgs": [],
+      "exeArgs": []
+    }
+  ]
+}
