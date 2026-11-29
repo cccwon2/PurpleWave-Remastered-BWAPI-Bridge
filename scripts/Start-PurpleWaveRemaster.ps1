@@ -7,8 +7,11 @@
   PowerShell 7+ helper that:
     1) Stops leftover java (prior Probe/PW) when -Force; otherwise warns and exits if java is found.
     2) Detects StarCraft. If none, Start-Process (Join-Path GameWorkingDirectory StarCraft.exe)
-       -ArgumentList "-launch" (not Battle.net), waits for the process, then prompts for Enter
-       once the remaster main menu is up. If already running, skips wait/prompt.
+       -ArgumentList "-launch" (not Battle.net). Then (default) polls until StarCraft.exe exists
+       AND MainWindowHandle -ne 0, waits -AutoAttachDelaySeconds (default 8), and continues.
+       Pass -WaitForEnter for the old manual "press Enter at remaster menu" prompt after auto-start.
+       -SkipMenuPrompt skips Enter when -WaitForEnter is set, and skips window-ready/delay waits
+       (tests / non-interactive).
     3) Unless -SkipAttach, runs scripts/Run-NativeBridge.ps1 (attach-menu) against that PID.
     4) Runs PurpleWaveDir\scripts\Run-Remaster.ps1 pinned to the SCR PID.
        By default, while that StarCraft PID is still alive, if Run-Remaster exits (typical after
@@ -30,6 +33,14 @@
 .EXAMPLE
   # One match only (disable rematch restart loop)
   pwsh -NoProfile -File scripts\Start-PurpleWaveRemaster.ps1 -Force -SingleMatch
+
+.EXAMPLE
+  # Old manual Enter-at-menu behavior
+  pwsh -NoProfile -File scripts\Start-PurpleWaveRemaster.ps1 -Force -WaitForEnter
+
+.EXAMPLE
+  # Shorter post-window stabilization before attach
+  pwsh -NoProfile -File scripts\Start-PurpleWaveRemaster.ps1 -Force -AutoAttachDelaySeconds 4
 
 .NOTES
   Prep/attach helper only — cloud agents must not run live SCR. Offline MOCK coverage lives
@@ -53,22 +64,31 @@ param(
     # Skip Run-NativeBridge; still launches PurpleWave against the SCR PID.
     [switch]$SkipAttach,
 
-    # After auto-starting SCR, skip the Korean Enter prompt (tests / non-interactive).
+    # Optional: old manual "press Enter at remaster menu" after auto-start (default is auto-attach).
+    [switch]$WaitForEnter,
+
+    # With -WaitForEnter: skip the Enter prompt. Without it: skip window-ready poll + AutoAttachDelay
+    # (tests / non-interactive).
     [switch]$SkipMenuPrompt,
 
     # Run Run-Remaster once and exit (disable default rematch restart loop).
     [switch]$SingleMatch,
 
-    # Max ms to wait for StarCraft process after auto-start.
+    # Max ms to wait for StarCraft process / main window after auto-start (or already-running ready).
     [ValidateRange(1000, 600000)]
     [int]$StarCraftStartTimeoutMs = 180000,
+
+    # Seconds to wait after MainWindowHandle is non-zero before attach (default 8). Ignored with -WaitForEnter
+    # unless -SkipMenuPrompt also skips auto waits.
+    [ValidateRange(0, 600)]
+    [int]$AutoAttachDelaySeconds = 8,
 
     # Delay before restarting Run-Remaster when SCR is still alive (default ~2s).
     [ValidateRange(0, 600000)]
     [int]$RematchRestartDelayMs = 2000,
 
     # --- MOCK / test overrides (offline smoke; no live SCR) ---
-    # Pretend this PID is already-running StarCraft (skip auto-start + menu prompt).
+    # Pretend this PID is already-running StarCraft (skip auto-start + window/Enter waits).
     [int]$TestStarCraftPid = 0,
 
     # UTC StartTime.Ticks for -TestStarCraftPid (default: UtcNow ticks).
@@ -230,6 +250,77 @@ function Wait-ForStarCraftProcess {
     Write-Output -NoEnumerate @()
 }
 
+function Test-StarCraftMainWindowReady {
+    param([System.Diagnostics.Process]$Process)
+    if ($null -eq $Process) { return $false }
+    try {
+        $fresh = Get-Process -Id $Process.Id -ErrorAction Stop
+    }
+    catch {
+        return $false
+    }
+    # MainWindowHandle is IntPtr; treat 0 / Zero as "not ready".
+    return ($null -ne $fresh.MainWindowHandle -and [int64]$fresh.MainWindowHandle -ne 0)
+}
+
+function Wait-ForStarCraftWindowReady {
+    param(
+        [string]$ProcessName,
+        [int]$TimeoutMs
+    )
+    $deadline = [datetime]::UtcNow.AddMilliseconds($TimeoutMs)
+    while ([datetime]::UtcNow -lt $deadline) {
+        $procs = Get-StarCraftProcesses -ProcessName $ProcessName
+        if ($null -eq $procs) { $procs = @() }
+        if ($procs -isnot [System.Array]) { $procs = @($procs) }
+        foreach ($candidate in $procs) {
+            if (Test-StarCraftMainWindowReady -Process $candidate) {
+                try {
+                    $fresh = Get-Process -Id $candidate.Id -ErrorAction Stop
+                }
+                catch {
+                    continue
+                }
+                Write-Host ("StarCraft window ready PID={0} MainWindowHandle={1}" -f `
+                    $fresh.Id, $fresh.MainWindowHandle)
+                Write-Output -NoEnumerate @($fresh)
+                return
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Output -NoEnumerate @()
+}
+
+function Wait-ForAutoAttachReady {
+    param(
+        [string]$ProcessName,
+        [int]$TimeoutMs,
+        [int]$DelaySeconds
+    )
+    Write-Host ("Waiting up to {0}ms for '{1}' process with MainWindowHandle -ne 0..." -f `
+        $TimeoutMs, $ProcessName)
+    $ready = Wait-ForStarCraftWindowReady -ProcessName $ProcessName -TimeoutMs $TimeoutMs
+    if ($null -eq $ready) { $ready = @() }
+    if ($ready -isnot [System.Array]) { $ready = @($ready) }
+    if ($ready.Count -eq 0) {
+        Write-Output -NoEnumerate @()
+        return
+    }
+    if ($DelaySeconds -gt 0) {
+        Write-Host ("Window ready; waiting AutoAttachDelaySeconds={0} before attach..." -f $DelaySeconds)
+        Start-Sleep -Seconds $DelaySeconds
+    }
+    else {
+        Write-Host "Window ready; AutoAttachDelaySeconds=0 — continuing immediately"
+    }
+    # Re-fetch after delay in case the process was replaced while stabilizing.
+    $refresh = Get-StarCraftProcesses -ProcessName $ProcessName
+    if ($null -eq $refresh) { $refresh = @() }
+    if ($refresh -isnot [System.Array]) { $refresh = @($refresh) }
+    Write-Output -NoEnumerate $refresh
+}
+
 function Start-StarCraftExe {
     param(
         [string]$ExePath,
@@ -283,6 +374,8 @@ function Resolve-StarCraftTarget {
         [string]$GameWorkDir,
         [string]$ExeOverride,
         [int]$StartTimeoutMs,
+        [int]$AutoAttachDelaySec,
+        [switch]$ManualEnter,
         [switch]$NoMenuPrompt
     )
 
@@ -291,7 +384,7 @@ function Resolve-StarCraftTarget {
         if ($ticks -le 0) {
             $ticks = [datetime]::UtcNow.Ticks
         }
-        Write-Host "MOCK/Test: using TestStarCraftPid=$TestPid (skip auto-start + menu prompt)"
+        Write-Host "MOCK/Test: using TestStarCraftPid=$TestPid (skip auto-start + window/Enter waits)"
         return [pscustomobject]@{
             Id                 = $TestPid
             StartTimeUtcTicks  = $ticks
@@ -299,6 +392,7 @@ function Resolve-StarCraftTarget {
         }
     }
 
+    $autoStarted = $false
     $existing = Get-StarCraftProcesses -ProcessName $ProcessName
     if ($null -eq $existing) { $existing = @() }
     if ($existing -isnot [System.Array]) { $existing = @($existing) }
@@ -308,52 +402,73 @@ function Resolve-StarCraftTarget {
                 $ProcessName, (($existing | ForEach-Object { $_.Id }) -join ", "), $existing[0].Id) -ForegroundColor Yellow
         }
         $sc = $existing[0]
-        Write-Host ("StarCraft already running PID={0}; skipping auto-start and menu prompt" -f $sc.Id)
-        return [pscustomobject]@{
-            Id                 = $sc.Id
-            StartTimeUtcTicks  = $sc.StartTime.ToUniversalTime().Ticks
-            AutoStarted        = $false
-        }
-    }
-
-    if (-not (Test-Path -LiteralPath $GameWorkDir -PathType Container)) {
-        Write-ErrExit -Code 5 -Message "GameWorkingDirectory does not exist: $GameWorkDir"
-    }
-    $workResolved = (Resolve-Path -LiteralPath $GameWorkDir).Path
-    $exePath = if ($ExeOverride) { $ExeOverride } else { Join-Path $workResolved "StarCraft.exe" }
-
-    $null = Start-StarCraftExe -ExePath $exePath -WorkingDirectory $workResolved
-    Write-Host ("Waiting up to {0}ms for process name '{1}'..." -f $StartTimeoutMs, $ProcessName)
-    $appeared = Wait-ForStarCraftProcess -ProcessName $ProcessName -TimeoutMs $StartTimeoutMs
-    if ($null -eq $appeared) { $appeared = @() }
-    if ($appeared -isnot [System.Array]) { $appeared = @($appeared) }
-    if ($appeared.Count -eq 0) {
-        Write-ErrExit -Code 6 -Message ("StarCraft process '{0}' did not appear within {1}ms after starting {2}" -f $ProcessName, $StartTimeoutMs, $exePath)
-    }
-    $sc = $appeared[0]
-    Write-Host ("StarCraft process appeared PID={0}" -f $sc.Id)
-
-    if (-not $NoMenuPrompt) {
-        Write-Host ""
-        Write-Host "리마스터 메인 메뉴가 뜨면 Enter를 누르세요" -ForegroundColor Cyan
-        $null = Read-Host
+        Write-Host ("StarCraft already running PID={0}; skipping auto-start" -f $sc.Id)
     }
     else {
-        Write-Host "SkipMenuPrompt: continuing without Enter wait"
+        if (-not (Test-Path -LiteralPath $GameWorkDir -PathType Container)) {
+            Write-ErrExit -Code 5 -Message "GameWorkingDirectory does not exist: $GameWorkDir"
+        }
+        $workResolved = (Resolve-Path -LiteralPath $GameWorkDir).Path
+        $exePath = if ($ExeOverride) { $ExeOverride } else { Join-Path $workResolved "StarCraft.exe" }
+
+        $null = Start-StarCraftExe -ExePath $exePath -WorkingDirectory $workResolved
+        Write-Host ("Waiting up to {0}ms for process name '{1}'..." -f $StartTimeoutMs, $ProcessName)
+        $appeared = Wait-ForStarCraftProcess -ProcessName $ProcessName -TimeoutMs $StartTimeoutMs
+        if ($null -eq $appeared) { $appeared = @() }
+        if ($appeared -isnot [System.Array]) { $appeared = @($appeared) }
+        if ($appeared.Count -eq 0) {
+            Write-ErrExit -Code 6 -Message ("StarCraft process '{0}' did not appear within {1}ms after starting {2}" -f $ProcessName, $StartTimeoutMs, $exePath)
+        }
+        $sc = $appeared[0]
+        $autoStarted = $true
+        Write-Host ("StarCraft process appeared PID={0}" -f $sc.Id)
     }
 
-    # Re-fetch in case the process was replaced after menu load.
+    if ($ManualEnter) {
+        # Old optional path: press Enter once remaster main menu is up (auto-start only).
+        if ($autoStarted) {
+            if (-not $NoMenuPrompt) {
+                Write-Host ""
+                Write-Host "리마스터 메인 메뉴가 뜨면 Enter를 누르세요" -ForegroundColor Cyan
+                $null = Read-Host
+            }
+            else {
+                Write-Host "SkipMenuPrompt: continuing without Enter wait (-WaitForEnter)"
+            }
+        }
+        else {
+            Write-Host "StarCraft already running; -WaitForEnter skipped (no Enter prompt)"
+        }
+    }
+    elseif ($NoMenuPrompt) {
+        Write-Host "SkipMenuPrompt: skipping window-ready poll and AutoAttachDelaySeconds"
+    }
+    else {
+        # Default: poll until process + MainWindowHandle, then stabilize before attach.
+        $ready = Wait-ForAutoAttachReady `
+            -ProcessName $ProcessName `
+            -TimeoutMs $StartTimeoutMs `
+            -DelaySeconds $AutoAttachDelaySec
+        if ($null -eq $ready) { $ready = @() }
+        if ($ready -isnot [System.Array]) { $ready = @($ready) }
+        if ($ready.Count -eq 0) {
+            Write-ErrExit -Code 6 -Message ("StarCraft process '{0}' did not become window-ready (MainWindowHandle -ne 0) within {1}ms" -f $ProcessName, $StartTimeoutMs)
+        }
+        $sc = $ready[0]
+    }
+
+    # Re-fetch in case the process was replaced after menu / window wait.
     $refresh = Get-StarCraftProcesses -ProcessName $ProcessName
     if ($null -eq $refresh) { $refresh = @() }
     if ($refresh -isnot [System.Array]) { $refresh = @($refresh) }
     if ($refresh.Count -eq 0) {
-        Write-ErrExit -Code 6 -Message "StarCraft process disappeared after menu wait"
+        Write-ErrExit -Code 6 -Message "StarCraft process disappeared after menu/window wait"
     }
     $sc = $refresh[0]
     return [pscustomobject]@{
         Id                 = $sc.Id
         StartTimeUtcTicks  = $sc.StartTime.ToUniversalTime().Ticks
-        AutoStarted        = $true
+        AutoStarted        = $autoStarted
     }
 }
 
@@ -375,6 +490,8 @@ $scTarget = Resolve-StarCraftTarget `
     -GameWorkDir $GameWorkingDirectory `
     -ExeOverride $TestStarCraftExe `
     -StartTimeoutMs $StarCraftStartTimeoutMs `
+    -AutoAttachDelaySec $AutoAttachDelaySeconds `
+    -ManualEnter:$WaitForEnter `
     -NoMenuPrompt:$SkipMenuPrompt
 
 Write-Host ("Using StarCraft PID={0} StartTimeUtcTicks={1}" -f $scTarget.Id, $scTarget.StartTimeUtcTicks)

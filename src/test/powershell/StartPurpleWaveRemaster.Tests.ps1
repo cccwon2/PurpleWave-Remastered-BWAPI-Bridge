@@ -254,7 +254,7 @@ Remove-Item Env:MOCK_REMASTER_DUMP -ErrorAction SilentlyContinue
 Remove-Item Env:MOCK_REMASTER_APPEND -ErrorAction SilentlyContinue
 Remove-Item Env:MOCK_REMASTER_EXIT_CODE -ErrorAction SilentlyContinue
 
-# --- Script documents -launch auto-start + rematch controls ---
+# --- Script documents -launch auto-start + rematch + auto-attach controls ---
 $header = Get-Content -LiteralPath $startScript -Raw
 Assert-True ($header -match '-ArgumentList "-launch"' -or $header -match "-ArgumentList `"-launch`"") `
     "Script documents/uses -ArgumentList -launch"
@@ -262,6 +262,11 @@ Assert-True ($header -match "Start-Process") "Script uses Start-Process for auto
 Assert-True ($header -match '\$SingleMatch') "Script exposes -SingleMatch"
 Assert-True ($header -match 'RematchRestartDelayMs') "Script exposes RematchRestartDelayMs"
 Assert-True ($header -match 'CancelKeyPress') "Script registers Ctrl+C CancelKeyPress handler"
+Assert-True ($header -match '\$WaitForEnter') "Script exposes -WaitForEnter"
+Assert-True ($header -match 'AutoAttachDelaySeconds') "Script exposes AutoAttachDelaySeconds"
+Assert-True ($header -match 'MainWindowHandle') "Script polls MainWindowHandle for auto-attach"
+Assert-True ($header -match 'Wait-ForStarCraftWindowReady' -or $header -match 'Wait-ForAutoAttachReady') `
+    "Script defines window-ready wait helper"
 
 if ($failed -gt 0) {
     Write-Host "$failed Start-PurpleWaveRemaster smoke test(s) failed" -ForegroundColor Red

@@ -70,7 +70,7 @@ Get-Content .\native\build-win32\Release\bridge.log -Tail 40
 pwsh -NoProfile -File scripts\Start-PurpleWaveRemaster.ps1 -Force
 ```
 
-기본값: `GameWorkingDirectory=C:\Program Files (x86)\StarCraft\x86`, `PurpleWaveDir=C:\Games\PurpleWave`, `BridgeDir=native\build-win32\Release`(없으면 저장소에서 최신 `pluto-scr.dll` 검색). 이미 `StarCraft`가 떠 있으면 자동 시작/메뉴 Enter 대기를 건너뜁니다. 남은 `java`(이전 Probe/PW)는 `-Force`로 종료하고, 없으면 경고 후 종료합니다. `-SkipAttach`는 브리지 생략(테스트·수동 attach 후).
+기본값: `GameWorkingDirectory=C:\Program Files (x86)\StarCraft\x86`, `PurpleWaveDir=C:\Games\PurpleWave`, `BridgeDir=native\build-win32\Release`(없으면 저장소에서 최신 `pluto-scr.dll` 검색). SCR을 띄운 뒤(또는 이미 실행 중이면) `StarCraft.exe` + `MainWindowHandle -ne 0`이 될 때까지 대기한 다음 `-AutoAttachDelaySeconds`(기본 8초) 후 자동 attach합니다. Enter는 필요 없습니다. 예전처럼 메뉴에서 Enter를 누르려면 `-WaitForEnter`. 남은 `java`(이전 Probe/PW)는 `-Force`로 종료하고, 없으면 경고 후 종료합니다. `-SkipAttach`는 브리지 생략(테스트·수동 attach 후).
 
 - [로컬 네이티브 재빌드](docs/local-native-rebuild.md): pull → 빌드 → 원클릭 → `bridge.log`
 - [Windows 실환경 가이드](docs/windows-real-env-guide.md): 환경 준비와 운영 체크리스트
