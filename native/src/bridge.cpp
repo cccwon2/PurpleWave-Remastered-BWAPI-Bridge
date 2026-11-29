@@ -47,6 +47,32 @@ int speed_ms = 0;
 std::array<uint32_t, 7> saved_speed{}, saved_alt_speed{};
 thread_local bool in_callback = false;
 
+// bridge.ini [pluto] log_verbosity: 0=summary (default), 1=+stage detail,
+// 2=+packet_hex / cmd_detail. log_max_kb caps bridge.log (0=unlimited).
+int log_verbosity = 0;
+long long log_max_bytes = 8 * 1024 * 1024;
+std::filesystem::path log_directory;
+std::filesystem::path log_path;
+
+void maybe_rotate_log() {
+  if (!log_file || log_max_bytes <= 0 || log_path.empty()) return;
+  const long long pos = _ftelli64(log_file);
+  if (pos < 0 || pos < log_max_bytes) return;
+  std::fflush(log_file);
+  std::fclose(log_file);
+  log_file = nullptr;
+  const auto rotated = log_directory / "bridge.log.1";
+  std::error_code ec;
+  std::filesystem::remove(rotated, ec);
+  std::filesystem::rename(log_path, rotated, ec);
+  log_file = _wfsopen(log_path.c_str(), L"w", _SH_DENYNO);
+  if (!log_file) return;
+  std::fprintf(log_file,
+      "{\"stage\":\"log_rotated\",\"revision\":\"%s\",\"max_bytes\":%lld,\"previous\":\"bridge.log.1\"}\n",
+      jbwapi_server::revision, static_cast<long long>(log_max_bytes));
+  std::fflush(log_file);
+}
+
 void print_local(const std::vector<std::string>& lines) {
   for (const auto& line : lines)
     reinterpret_cast<void(__cdecl*)(const char*, uint32_t, uint32_t)>(scr::print_text())(line.c_str(), 16, 0);
@@ -114,6 +140,8 @@ void leave_now(int self) {
 void log_jbwapi_build_hold_state(BWAPI::GameData* d, FILE* log) {
   if (!d || !log || d->self < 0 || d->self >= 12) return;
   if (d->frameCount <= 0 || (d->frameCount % 24) != 0) return;
+  // Summary mode: skip the per-worker tile dump (was a major log grower).
+  if (log_verbosity < 1) return;
   const auto& me = d->players[d->self];
   const unsigned short tile_rgn =
       (d->mapWidth > 0 && d->mapHeight > 0) ? d->mapTileRegionId[0][0] : 65535;
@@ -125,6 +153,10 @@ void log_jbwapi_build_hold_state(BWAPI::GameData* d, FILE* log) {
       me.supplyUsed[2], me.supplyTotal[2],
       d->regionCount, static_cast<unsigned>(tile_rgn),
       d->regionCount > 0 ? d->regions[0].islandID : -1);
+  if (log_verbosity < 2) {
+    std::fflush(log);
+    return;
+  }
   unsigned workers = 0;
   for (int id = 0; id < 10000 && workers < 6; ++id) {
     const auto& u = d->units[id];
@@ -227,7 +259,8 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
     }
     // Observe+filter: log then keep in batch — encode_batch skips sentinel xy
     // that would become Remaster 0x60/0x61. Caps detail spam per frame.
-    if (log && jbwapi_cmds::should_filter_sentinel_xy(cmd) && sentinel_drop_logged < 8) {
+    if (log && log_verbosity >= 2 && jbwapi_cmds::should_filter_sentinel_xy(cmd)
+        && sentinel_drop_logged < 8) {
       ++sentinel_drop_logged;
       std::fprintf(log,
           "{\"stage\":\"jbwapi_sentinel_xy_drop\",\"revision\":\"%s\",\"frame\":%d,"
@@ -239,7 +272,7 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
     cmds.push_back(cmd);
   }
 
-  if (log) {
+  if (log && log_verbosity >= 2) {
     unsigned build_n = 0, move_n = 0, attack_n = 0;
     for (const auto& cmd : cmds) {
       const bool is_build = cmd.type == jbwapi_cmds::UCT::Build || cmd.type == jbwapi_cmds::UCT::Build_Addon;
@@ -275,7 +308,7 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
       for (const auto& packet : packets) {
         send(packet.data(), packet.size());
         ++submitted;
-        if (!log) continue;
+        if (!log || log_verbosity < 2) continue;
         std::fprintf(log,
             "{\"command_frame\":%d,\"queued_frame\":%d,\"source\":\"jbwapi_client\",\"packet_hex\":\"",
             d->frameCount, d->frameCount);
@@ -296,15 +329,25 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
     }
   }
   if (log) {
-    std::fprintf(log,
-        "{\"stage\":\"jbwapi_unit_commands_result\",\"revision\":\"%s\",\"frame\":%d,"
-        "\"ingress\":%d,\"encoded\":%d,\"rejected\":%d,\"unsupported\":%d,"
-        "\"packets_submitted\":%u,\"translate_rejects\":%u,\"coords_patched\":%u,"
-        "\"sentinel_filtered\":%d,\"deduped\":%d,\"select_groups\":%d,\"dedup_window\":%d}\n",
-        jbwapi_server::revision, d->frameCount, d->unitCommandCount,
-        enc.encoded, enc.rejected, enc.unsupported, submitted, translate_rejects, coords_patched,
-        enc.sentinel_filtered, enc.deduped, enc.select_groups, command_deduper.window_frames);
-    std::fflush(log);
+    // Summary (verbosity 0): result when packets went out / encode failed, else
+    // at most once per second of game time. Verbosity ≥1: every ingress frame.
+    const bool summarize = log_verbosity >= 1
+        || submitted > 0 || enc.rejected > 0 || enc.unsupported > 0 || translate_rejects > 0
+        || (d->frameCount % 24) == 0;
+    if (summarize) {
+      std::fprintf(log,
+          "{\"stage\":\"jbwapi_unit_commands_result\",\"revision\":\"%s\",\"frame\":%d,"
+          "\"ingress\":%d,\"encoded\":%d,\"rejected\":%d,\"unsupported\":%d,"
+          "\"packets_submitted\":%u,\"translate_rejects\":%u,\"coords_patched\":%u,"
+          "\"sentinel_filtered\":%d,\"deduped\":%d,\"rate_limited\":%d,"
+          "\"select_groups\":%d,\"dedup_window\":%d,\"hot_rate_limit\":%d}\n",
+          jbwapi_server::revision, d->frameCount, d->unitCommandCount,
+          enc.encoded, enc.rejected, enc.unsupported, submitted, translate_rejects, coords_patched,
+          enc.sentinel_filtered, enc.deduped, enc.rate_limited, enc.select_groups,
+          command_deduper.window_frames, command_deduper.hot_rate_limit_frames);
+      std::fflush(log);
+      maybe_rotate_log();
+    }
   }
 }
 
@@ -398,6 +441,7 @@ void update_frame() {
   }
 
   auto& d = *snapshot->data;
+  // Heartbeat once per second (and first frames). Avoids per-frame growth.
   if (frame < 3 || frame % 24 == 0) {
     std::fprintf(log_file,
         "{\"frame\":%d,\"delta\":%d,\"map_width\":%d,\"map_height\":%d,\"self\":%d,\"race\":%d,"
@@ -405,6 +449,7 @@ void update_frame() {
         frame, frame - last_frame, d.mapWidth, d.mapHeight, d.self, d.players[d.self].race,
         d.players[d.self].minerals, d.initialUnitCount, d.eventCount, submitted_packets);
     std::fflush(log_file);
+    maybe_rotate_log();
   }
   last_frame = frame;
 }
@@ -476,12 +521,29 @@ DWORD WINAPI initialize(void*) {
   allow_multiplayer = GetPrivateProfileIntW(L"pluto", L"multiplayer", 0, (directory / L"bridge.ini").c_str()) == 1;
   if (speed_ms > 1000) speed_ms = 1000;
 
-  log_file = _wfsopen((directory / "bridge.log").c_str(), L"w", _SH_DENYNO);
+  const auto ini = directory / L"bridge.ini";
+  log_verbosity = GetPrivateProfileIntW(L"pluto", L"log_verbosity", 0, ini.c_str());
+  if (log_verbosity < 0) log_verbosity = 0;
+  if (log_verbosity > 2) log_verbosity = 2;
+  const int log_max_kb = GetPrivateProfileIntW(L"pluto", L"log_max_kb", 8192, ini.c_str());
+  log_max_bytes = log_max_kb <= 0 ? 0 : static_cast<long long>(log_max_kb) * 1024LL;
+  const int dedup_frames = GetPrivateProfileIntW(L"pluto", L"dedup_window_frames",
+      jbwapi_cmds::kDefaultDedupFrames, ini.c_str());
+  const int hot_rate = GetPrivateProfileIntW(L"pluto", L"hot_rate_limit_frames",
+      jbwapi_cmds::kDefaultHotRateLimitFrames, ini.c_str());
+  command_deduper.window_frames = dedup_frames < 0 ? 0 : dedup_frames;
+  command_deduper.hot_rate_limit_frames = hot_rate < 0 ? 0 : hot_rate;
+
+  log_directory = directory;
+  log_path = directory / "bridge.log";
+  log_file = _wfsopen(log_path.c_str(), L"w", _SH_DENYNO);
   if (!log_file) return 1;
   std::fprintf(log_file,
       "{\"stage\":\"initializing\",\"pid\":%lu,\"mode\":\"jbwapi_server\",\"revision\":\"%s\","
-      "\"extract\":\"standalone_native\"}\n",
-      GetCurrentProcessId(), jbwapi_server::revision);
+      "\"extract\":\"standalone_native\",\"log_verbosity\":%d,\"log_max_kb\":%d,"
+      "\"dedup_window_frames\":%d,\"hot_rate_limit_frames\":%d}\n",
+      GetCurrentProcessId(), jbwapi_server::revision, log_verbosity,
+      log_max_kb, command_deduper.window_frames, command_deduper.hot_rate_limit_frames);
   std::fflush(log_file);
 
   try {

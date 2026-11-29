@@ -274,12 +274,41 @@ inline bool split_select_action(const std::vector<uint8_t>& legacy, std::vector<
 }
 
 // Drop identical *intent* for the same unit within the last N frames.
-// Default N=12 (~0.5s at 24 fps): kills every-frame re-issue spam without
-// blocking intentional retargets (different action) or slow refreshes.
-inline constexpr int kDefaultDedupFrames = 12;
+// Default N=48 (~2s at 24 fps): after stable-fp, PW still re-issues every
+// frame; a half-second window still left ~9k bridge packets/min. Wider
+// window keeps stable orders quiet without blocking Train/Build (exempt
+// from the separate hot rate-limit below).
+inline constexpr int kDefaultDedupFrames = 48;
+// Min frames between *any* hot (Move/Attack/RC/Rally/Gather/…) submit for
+// the same unit, even when the fingerprint changes (cross-tile micro /
+// rally thrash). ~1 Hz per unit at 24 fps → hundreds–low thousands APM
+// with typical army sizes. Production UCTs are not hot (see is_rate_limited_uct).
+inline constexpr int kDefaultHotRateLimitFrames = 24;
 // Ground-order dedup grid. 32px ≈ 1 build tile; absorbs path/micro 1px jitter
 // that would otherwise defeat byte-identical fingerprints every frame.
 inline constexpr int kDedupTilePixels = 32;
+
+// Hot path = dominant stream opcodes after #16 (Move/RC_Position 0x60,
+// mineral RC, RallyPointTile 0x61, Attack_Unit). Keep Train/Build/Upgrade/
+// Research/Morph/Cancel/Stop/Hold responsive (not rate-limited).
+inline bool is_rate_limited_uct(int type) {
+  switch (type) {
+    case UCT::Attack_Move:
+    case UCT::Attack_Unit:
+    case UCT::Set_Rally_Position:
+    case UCT::Set_Rally_Unit:
+    case UCT::Move:
+    case UCT::Patrol:
+    case UCT::Follow:
+    case UCT::Gather:
+    case UCT::Repair:
+    case UCT::Right_Click_Position:
+    case UCT::Right_Click_Unit:
+      return true;
+    default:
+      return false;
+  }
+}
 
 inline bool is_unit_targeted_uct(int type) {
   switch (type) {
@@ -341,13 +370,19 @@ inline std::vector<uint8_t> make_dedup_fingerprint(const Cmd& c,
 
 struct CommandDeduper {
   int window_frames = kDefaultDedupFrames;
+  int hot_rate_limit_frames = kDefaultHotRateLimitFrames;
   struct Entry {
     int frame = -1;
     std::vector<uint8_t> action;  // stabilized fingerprint, not raw packet bytes
   };
   std::unordered_map<int, Entry> by_unit;
+  // Last successfully encoded hot command frame per unit (any hot UCT).
+  std::unordered_map<int, int> last_hot_frame;
 
-  void reset() { by_unit.clear(); }
+  void reset() {
+    by_unit.clear();
+    last_hot_frame.clear();
+  }
 
   bool should_drop(int unit_index, int frame, const std::vector<uint8_t>& action) const {
     if (window_frames <= 0 || action.empty()) return false;
@@ -358,8 +393,23 @@ struct CommandDeduper {
     return dt >= 0 && dt < window_frames;
   }
 
+  // Drop hot UCTs that already submitted within hot_rate_limit_frames, even
+  // when the fingerprint changed (path/rally/attack thrash). Production
+  // commands never hit this path.
+  bool should_rate_limit(int unit_index, int uct, int frame) const {
+    if (hot_rate_limit_frames <= 0 || !is_rate_limited_uct(uct)) return false;
+    const auto it = last_hot_frame.find(unit_index);
+    if (it == last_hot_frame.end()) return false;
+    const int dt = frame - it->second;
+    return dt >= 0 && dt < hot_rate_limit_frames;
+  }
+
   void remember(int unit_index, int frame, const std::vector<uint8_t>& action) {
     by_unit[unit_index] = Entry{frame, action};
+  }
+
+  void remember_hot(int unit_index, int uct, int frame) {
+    if (is_rate_limited_uct(uct)) last_hot_frame[unit_index] = frame;
   }
 };
 
@@ -735,6 +785,7 @@ struct EncodeResult {
   int unsupported = 0;
   int sentinel_filtered = 0;
   int deduped = 0;
+  int rate_limited = 0;   // hot UCT dropped by per-unit min-interval
   int select_groups = 0;  // Select+Command pairs written (batched or solo)
 };
 
@@ -742,7 +793,8 @@ struct EncodeResult {
 // suitable for translate_commands().
 //
 // Dedup (optional): when `deduper` is set, identical action bytes for the same
-// unit within the last N frames are dropped (see CommandDeduper).
+// unit within the last N frames are dropped (see CommandDeduper). Hot UCTs are
+// also per-unit rate-limited (see should_rate_limit); Train/Build/Upgrade are not.
 //
 // Batch: same-frame Move / Attack_Move / Attack_Unit / Right_Click_* that share
 // identical action bytes are grouped into Select(n≤12)+Command. Other commands
@@ -787,9 +839,16 @@ inline EncodeResult encode_batch(const Cmd* cmds, int count, std::vector<uint8_t
       ++r.deduped;
       continue;
     }
+    if (deduper && deduper->should_rate_limit(c.unitIndex, c.type, frame)) {
+      ++r.rate_limited;
+      continue;
+    }
     // Claim unit+intent immediately so duplicate rows in the same ingress
     // (and later frames inside the window) are dropped before Select emit.
-    if (deduper) deduper->remember(c.unitIndex, frame, fp);
+    if (deduper) {
+      deduper->remember(c.unitIndex, frame, fp);
+      deduper->remember_hot(c.unitIndex, c.type, frame);
+    }
 
     Item item;
     item.unit_index = c.unitIndex;

@@ -11,10 +11,12 @@
 
 namespace jbwapi_server {
 
-// v2_rc5_rematch_mapclear: rematch zeroes shared GameData + startLocationCount
-// before first map fill (stale starts/units leaked into BWEM Asserter). Keeps
-// rc5_dedup_stable_fp fingerprints, rc5_refinery_attack, rematch pipe reconnect.
-inline constexpr const char* revision = "jbwapi_server_v2_rc5_rematch_mapclear";
+// v2_rc6_apm_rate_limit: widen identical-intent dedup (48f) + per-unit hot
+// command rate-limit (24f) for Move/Attack/RC/Rally/Gather spam so practical
+// APM falls to hundreds–low thousands; Train/Build/Upgrade/Research exempt.
+// Retains rc5 rematch_mapclear, stable-fp fingerprints, Select≤12 batch,
+// refinery RightClick, rematch pipe reconnect.
+inline constexpr const char* revision = "jbwapi_server_v2_rc6_apm_rate_limit";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,

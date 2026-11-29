@@ -407,6 +407,7 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.window_frames = 12;
+    dedup.hot_rate_limit_frames = 0;  // isolate dedup window behavior
     Cmd c;
     c.type = UCT::Move;
     c.unitIndex = 5;
@@ -424,6 +425,7 @@ int main() {
   // Dedup: retarget across the 32px grid always passes (sub-tile = same intent).
   {
     CommandDeduper dedup;
+    dedup.hot_rate_limit_frames = 0;  // isolate fingerprint retarget
     Cmd a, b;
     a.type = UCT::Move;
     a.unitIndex = 1;
@@ -441,6 +443,7 @@ int main() {
   // Dedup reset clears memory.
   {
     CommandDeduper dedup;
+    dedup.hot_rate_limit_frames = 0;
     Cmd c;
     c.type = UCT::Attack_Unit;
     c.unitIndex = 0;
@@ -461,6 +464,7 @@ int main() {
   // Same-frame duplicate unit+action in one ingress → second dropped.
   {
     CommandDeduper dedup;
+    dedup.hot_rate_limit_frames = 0;
     Cmd cmds[2];
     cmds[0].type = UCT::Right_Click_Position;
     cmds[0].unitIndex = 3;
@@ -479,6 +483,7 @@ int main() {
   // Two distinct units, same Right_Click → Select(2) when deduper set.
   {
     CommandDeduper dedup;
+    dedup.hot_rate_limit_frames = 0;
     Cmd cmds[2];
     cmds[0].type = UCT::Right_Click_Position;
     cmds[0].unitIndex = 3;
@@ -562,6 +567,7 @@ int main() {
   // (fingerprint zeros xy; target id remains authoritative).
   {
     CommandDeduper dedup;
+    dedup.hot_rate_limit_frames = 0;
     Cmd a, b;
     a.type = UCT::Attack_Unit;
     a.unitIndex = 2;
@@ -577,7 +583,7 @@ int main() {
     auto r2 = encode_batch(&b, 1, out, &dedup, 205);
     expect(r1.encoded == 1 && r1.deduped == 0, "attack_unit first submit");
     expect(r2.encoded == 0 && r2.deduped == 1, "attack_unit xy jitter deduped");
-    // Retarget to a different unit must pass.
+    // Retarget to a different unit must pass (rate-limit disabled here).
     Cmd c = a;
     c.targetIndex = 41;
     c.x = 100;
@@ -590,6 +596,7 @@ int main() {
   // Right_Click_Unit / Gather-style: mineral pos patch jitter still dedupes.
   {
     CommandDeduper dedup;
+    dedup.hot_rate_limit_frames = 0;
     Cmd a, b;
     a.type = UCT::Right_Click_Unit;
     a.unitIndex = 0;
@@ -610,6 +617,7 @@ int main() {
   // Ground Move: sub-tile micro within 32px grid dedupes; cross-tile retarget passes.
   {
     CommandDeduper dedup;
+    dedup.hot_rate_limit_frames = 0;
     Cmd a, near, far;
     a.type = UCT::Move;
     a.unitIndex = 7;
@@ -639,6 +647,7 @@ int main() {
   // Refinery Attack_Unit (RightClick path) still dedupes under xy jitter.
   {
     CommandDeduper dedup;
+    dedup.hot_rate_limit_frames = 0;
     Cmd a, b;
     a.type = UCT::Attack_Unit;
     a.unitIndex = 2;
@@ -656,6 +665,93 @@ int main() {
     auto r2 = encode_batch(&b, 1, out, &dedup, 305);
     expect(r1.encoded == 1 && r1.deduped == 0, "refinery attack first submit");
     expect(r2.encoded == 0 && r2.deduped == 1, "refinery attack xy jitter deduped");
+  }
+
+  // Hot rate-limit: cross-tile Move thrash within 24f is dropped; Train is not.
+  {
+    CommandDeduper dedup;
+    dedup.window_frames = 48;
+    dedup.hot_rate_limit_frames = 24;
+    Cmd move;
+    move.type = UCT::Move;
+    move.unitIndex = 9;
+    move.x = 0;
+    move.y = 0;
+    std::vector<uint8_t> out;
+    auto r1 = encode_batch(&move, 1, out, &dedup, 1000);
+    expect(r1.encoded == 1 && r1.rate_limited == 0, "rate-limit first move");
+    Cmd move2 = move;
+    move2.x = 64;  // different fingerprint tile
+    out.clear();
+    auto r2 = encode_batch(&move2, 1, out, &dedup, 1005);
+    expect(r2.encoded == 0 && r2.rate_limited == 1 && r2.deduped == 0,
+        "rate-limit blocks hot retarget inside window");
+    out.clear();
+    auto r3 = encode_batch(&move2, 1, out, &dedup, 1024);
+    expect(r3.encoded == 1 && r3.rate_limited == 0, "rate-limit allows after 24f");
+
+    Cmd train;
+    train.type = UCT::Train;
+    train.unitIndex = 9;  // same unit index as the Move unit (e.g. building id space)
+    train.extra = UT::Protoss_Probe;
+    train.unitType = 160;
+    out.clear();
+    // Immediately after a hot submit on another logical unit id is fine; use a
+    // fresh unit and fire Train twice in one frame gap to prove exemption.
+    train.unitIndex = 20;
+    auto t1 = encode_batch(&train, 1, out, &dedup, 2000);
+    out.clear();
+    auto t2 = encode_batch(&train, 1, out, &dedup, 2001);
+    // Identical Train may dedupe by fingerprint, but must NOT rate_limit.
+    expect(t1.encoded == 1 && t1.rate_limited == 0, "train first not rate-limited");
+    expect(t2.rate_limited == 0, "train never rate-limited");
+    expect(t2.deduped == 1 || t2.encoded == 1, "train second is dedup or encode");
+  }
+
+  // Build / Upgrade stay responsive under hot rate-limit defaults.
+  {
+    CommandDeduper dedup;
+    Cmd build;
+    build.type = UCT::Build;
+    build.unitIndex = 2;
+    build.x = 40;
+    build.y = 50;
+    build.extra = 156;
+    build.selfRace = 2;
+    Cmd build2 = build;
+    build2.x = 80;  // different 32px dedup tile → new fingerprint
+    std::vector<uint8_t> out;
+    auto b1 = encode_batch(&build, 1, out, &dedup, 10);
+    out.clear();
+    auto b2 = encode_batch(&build2, 1, out, &dedup, 11);
+    expect(b1.encoded == 1 && b2.encoded == 1 && b2.rate_limited == 0 && b2.deduped == 0,
+        "build retarget not rate-limited");
+
+    Cmd up;
+    up.type = UCT::Upgrade;
+    up.unitIndex = 3;
+    up.extra = 1;
+    out.clear();
+    auto u1 = encode_batch(&up, 1, out, &dedup, 20);
+    out.clear();
+    Cmd up2 = up;
+    up2.extra = 2;
+    auto u2 = encode_batch(&up2, 1, out, &dedup, 21);
+    expect(u1.encoded == 1 && u2.encoded == 1 && u2.rate_limited == 0,
+        "upgrade not rate-limited");
+  }
+
+  // Defaults match rc6 knobs.
+  {
+    expect(kDefaultDedupFrames == 48, "default dedup window 48");
+    expect(kDefaultHotRateLimitFrames == 24, "default hot rate-limit 24");
+    expect(is_rate_limited_uct(UCT::Move) && is_rate_limited_uct(UCT::Attack_Unit),
+        "move/attack are hot");
+    expect(is_rate_limited_uct(UCT::Set_Rally_Position) && is_rate_limited_uct(UCT::Right_Click_Unit),
+        "rally/rc_unit are hot");
+    expect(!is_rate_limited_uct(UCT::Train) && !is_rate_limited_uct(UCT::Build)
+            && !is_rate_limited_uct(UCT::Upgrade) && !is_rate_limited_uct(UCT::Research),
+        "production UCTs not hot");
   }
 
   if (failures) {
