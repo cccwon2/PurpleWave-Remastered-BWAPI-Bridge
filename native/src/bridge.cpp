@@ -205,6 +205,7 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
   std::vector<jbwapi_cmds::Cmd> cmds;
   cmds.reserve(static_cast<size_t>(d->unitCommandCount));
   unsigned coords_patched = 0;
+  unsigned sentinel_drop_logged = 0;
   for (int i = 0; i < d->unitCommandCount; ++i) {
     const auto& u = d->unitCommands[i];
     jbwapi_cmds::Cmd cmd;
@@ -222,24 +223,38 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
       if (jbwapi_cmds::fill_target_position_if_sentinel(cmd, tu.positionX, tu.positionY))
         ++coords_patched;
     }
+    // Observe+filter: log then keep in batch — encode_batch skips sentinel xy
+    // that would become Remaster 0x60/0x61. Caps detail spam per frame.
+    if (log && jbwapi_cmds::should_filter_sentinel_xy(cmd) && sentinel_drop_logged < 8) {
+      ++sentinel_drop_logged;
+      std::fprintf(log,
+          "{\"stage\":\"jbwapi_sentinel_xy_drop\",\"revision\":\"%s\",\"frame\":%d,"
+          "\"uct\":%d,\"unit\":%d,\"target\":%d,\"x\":%d,\"y\":%d,\"extra\":%d,"
+          "\"unit_type\":%d,\"target_type\":%d}\n",
+          jbwapi_server::revision, d->frameCount, cmd.type, cmd.unitIndex, cmd.targetIndex,
+          cmd.x, cmd.y, cmd.extra, cmd.unitType, cmd.targetType);
+    }
     cmds.push_back(cmd);
   }
 
   if (log) {
-    unsigned build_n = 0, move_n = 0;
+    unsigned build_n = 0, move_n = 0, attack_n = 0;
     for (const auto& cmd : cmds) {
       const bool is_build = cmd.type == jbwapi_cmds::UCT::Build || cmd.type == jbwapi_cmds::UCT::Build_Addon;
       const bool is_move = cmd.type == jbwapi_cmds::UCT::Move || cmd.type == jbwapi_cmds::UCT::Right_Click_Position;
-      if (!is_build && !is_move) continue;
+      const bool is_attack = cmd.type == jbwapi_cmds::UCT::Attack_Move || cmd.type == jbwapi_cmds::UCT::Attack_Unit;
+      if (!is_build && !is_move && !is_attack) continue;
       if (is_build) ++build_n;
-      else ++move_n;
-      if ((is_build && build_n > 4) || (is_move && move_n > 4)) continue;
+      else if (is_move) ++move_n;
+      else ++attack_n;
+      if ((is_build && build_n > 4) || (is_move && move_n > 4) || (is_attack && attack_n > 4)) continue;
+      const char* kind = is_build ? "build" : (is_move ? "move" : "attack");
       std::fprintf(log,
           "{\"stage\":\"jbwapi_client_cmd_detail\",\"revision\":\"%s\",\"frame\":%d,"
           "\"uct\":%d,\"unit\":%d,\"target\":%d,\"x\":%d,\"y\":%d,\"extra\":%d,"
           "\"unit_type\":%d,\"target_type\":%d,\"kind\":\"%s\"}\n",
           jbwapi_server::revision, d->frameCount, cmd.type, cmd.unitIndex, cmd.targetIndex,
-          cmd.x, cmd.y, cmd.extra, cmd.unitType, cmd.targetType, is_build ? "build" : "move");
+          cmd.x, cmd.y, cmd.extra, cmd.unitType, cmd.targetType, kind);
     }
   }
 
@@ -274,9 +289,11 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
     std::fprintf(log,
         "{\"stage\":\"jbwapi_unit_commands_result\",\"revision\":\"%s\",\"frame\":%d,"
         "\"ingress\":%d,\"encoded\":%d,\"rejected\":%d,\"unsupported\":%d,"
-        "\"packets_submitted\":%u,\"translate_rejects\":%u,\"coords_patched\":%u}\n",
+        "\"packets_submitted\":%u,\"translate_rejects\":%u,\"coords_patched\":%u,"
+        "\"sentinel_filtered\":%d}\n",
         jbwapi_server::revision, d->frameCount, d->unitCommandCount,
-        enc.encoded, enc.rejected, enc.unsupported, submitted, translate_rejects, coords_patched);
+        enc.encoded, enc.rejected, enc.unsupported, submitted, translate_rejects, coords_patched,
+        enc.sentinel_filtered);
     std::fflush(log);
   }
 }

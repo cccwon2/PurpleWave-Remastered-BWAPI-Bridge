@@ -1,7 +1,7 @@
 # Native JBWAPI server bridge
 
 Standalone extract of the Pluto-Remastered-v2 **JBWAPI server** path (regions1 /
-`jbwapi_server_v2_rc3_regions1`) for use with PurpleWave / Connection Probe.
+`jbwapi_server_v2_rc3_sentinel_filter`) for use with PurpleWave / Connection Probe.
 
 Source tip: Pluto commit `4ef34187fcbe09e9dc7a57f6465f459c0a34d4d4`
 (branch `cursor/jbwapi-regions1-e83e` / PR #45).
