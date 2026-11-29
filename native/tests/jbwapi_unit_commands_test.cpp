@@ -227,6 +227,100 @@ int main() {
     expect(b.back() == 1, "queued move flag");
   }
 
+  // Sentinel filter: Attack_Move with Position.None must not reach 0x15/0x61.
+  {
+    Cmd c;
+    c.type = UCT::Attack_Move;
+    c.unitIndex = 3;
+    c.x = 32000;
+    c.y = 32032;
+    expect(should_filter_sentinel_xy(c), "attack_move none filtered");
+    expect(!command_packet_includes_xy(UCT::Train), "train ignores xy");
+    Cmd train;
+    train.type = UCT::Train;
+    train.unitIndex = 1;
+    train.extra = UT::Terran_Marine;
+    train.unitType = 111;  // Barracks
+    train.x = 32000;
+    train.y = 32032;
+    expect(!should_filter_sentinel_xy(train), "train none not filtered");
+  }
+
+  // Attack_Unit: patchable → keep; unpatchable (fog / missing target pos) → filter.
+  {
+    Cmd ok;
+    ok.type = UCT::Attack_Unit;
+    ok.unitIndex = 0;
+    ok.targetIndex = 5;
+    ok.x = 32000;
+    ok.y = 32032;
+    expect(fill_target_position_if_sentinel(ok, 400, 500), "attack_unit patch");
+    expect(!should_filter_sentinel_xy(ok), "patched attack_unit kept");
+
+    Cmd leak;
+    leak.type = UCT::Attack_Unit;
+    leak.unitIndex = 0;
+    leak.targetIndex = 5;
+    leak.x = 32000;
+    leak.y = 32032;
+    expect(!fill_target_position_if_sentinel(leak, 32000, 32032), "bad target pos no patch");
+    expect(should_filter_sentinel_xy(leak), "unpatchable attack_unit filtered");
+  }
+
+  // Move / Right_Click_Position sentinel → filter; RC_Unit after patch → encode.
+  {
+    Cmd move;
+    move.type = UCT::Move;
+    move.unitIndex = 0;
+    move.x = 32000;
+    move.y = 32064;  // Positions::Unknown
+    expect(should_filter_sentinel_xy(move), "move unknown filtered");
+
+    Cmd rc;
+    rc.type = UCT::Right_Click_Unit;
+    rc.unitIndex = 0;
+    rc.targetIndex = 2;
+    rc.x = 32000;
+    rc.y = 32032;
+    rc.targetType = 176;
+    expect(fill_target_position_if_sentinel(rc, 100, 200), "rc_unit patch");
+    expect(!should_filter_sentinel_xy(rc), "patched rc_unit kept");
+  }
+
+  // encode_batch counts sentinel_filtered separately from rejected.
+  {
+    Cmd cmds[3];
+    cmds[0].type = UCT::Attack_Move;
+    cmds[0].unitIndex = 1;
+    cmds[0].x = 32000;
+    cmds[0].y = 32032;
+    cmds[1].type = UCT::Train;
+    cmds[1].unitIndex = 2;
+    cmds[1].extra = UT::Terran_Marine;
+    cmds[1].unitType = 111;
+    cmds[1].x = 32000;
+    cmds[1].y = 32032;
+    cmds[2].type = UCT::Move;
+    cmds[2].unitIndex = 3;
+    cmds[2].x = 10;
+    cmds[2].y = 20;
+    std::vector<uint8_t> out;
+    auto r = encode_batch(cmds, 3, out);
+    expect(r.sentinel_filtered == 1 && r.encoded == 2 && r.rejected == 0,
+        "batch sentinel_filtered vs train+move");
+  }
+
+  // Bunker Unload_All encodes without xy — do not filter on Position.None.
+  {
+    Cmd c;
+    c.type = UCT::Unload_All;
+    c.unitIndex = 0;
+    c.unitType = UT::Terran_Bunker;
+    c.x = 32000;
+    c.y = 32032;
+    expect(!should_filter_sentinel_xy(c), "bunker unload_all not filtered");
+  }
+
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

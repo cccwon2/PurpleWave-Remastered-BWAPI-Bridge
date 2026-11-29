@@ -11,10 +11,10 @@
 
 namespace jbwapi_server {
 
-// v2_rc3_regions1: state1 hold_* samples + one-island BWAPI region shim so
-// JBWAPI hasPath/getRegionAt work (canBuildHere). Not a build-encoder change.
-// mapTileRegionId was previously never filled (see opening/terrain.h).
-inline constexpr const char* revision = "jbwapi_server_v2_rc3_regions1";
+// v2_rc3_sentinel_filter: regions1 shim + drop Position.None/Unknown xy that
+// would still reach Remaster 0x60/0x61 after target-pixel patch (Attack_Move
+// / unpatchable Attack_Unit / Move / RC). Observe log: jbwapi_sentinel_xy_drop.
+inline constexpr const char* revision = "jbwapi_server_v2_rc3_sentinel_filter";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,

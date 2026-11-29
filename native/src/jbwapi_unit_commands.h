@@ -152,7 +152,8 @@ struct Cmd {
 // JBWAPI UnitCommand defaults x/y to Position.None (32000, 32032) for
 // unit-targeted commands (Right_Click_Unit, Gather, Attack_Unit, …). Classic
 // BWAPI/SCR packets need the target's pixel coords — Pluto's own AI path
-// always fills them. Sentinel Positions use x>=32000 (None/Invalid/Unknown).
+// always fills them. Sentinel Positions (x>=32000 or y>=32000 or <0):
+//   Invalid=(32000,32000) None=(32000,32032) Unknown=(32000,32064).
 inline bool is_bwapi_position_sentinel(int x, int y) {
   return x >= 32000 || y >= 32000 || x < 0 || y < 0;
 }
@@ -166,6 +167,47 @@ inline bool fill_target_position_if_sentinel(Cmd& c, int target_pos_x, int targe
   c.x = target_pos_x;
   c.y = target_pos_y;
   return true;
+}
+
+// True when encode_legacy embeds c.x/c.y into a legacy 0x14 / 0x15 / 0x0c
+// packet (translated to Remaster 0x60 / 0x61 / place-building). Train/Stop/
+// Hold/etc. ignore Cmd x/y even when the client left Position.None.
+inline bool command_packet_includes_xy(int type) {
+  switch (type) {
+    case UCT::Attack_Move:
+    case UCT::Attack_Unit:
+    case UCT::Build:
+    case UCT::Build_Addon:
+    case UCT::Set_Rally_Position:
+    case UCT::Set_Rally_Unit:
+    case UCT::Move:
+    case UCT::Patrol:
+    case UCT::Follow:
+    case UCT::Gather:
+    case UCT::Repair:
+    case UCT::Land:
+    case UCT::Load:
+    case UCT::Unload_All:
+    case UCT::Unload_All_Position:
+    case UCT::Right_Click_Position:
+    case UCT::Right_Click_Unit:
+    case UCT::Use_Tech_Position:
+    case UCT::Place_COP:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// After fill_target_position_if_sentinel: still-sentinel xy that would be
+// written into SCR packets. Drop rather than submit — Remaster historically
+// ignored bad RC targets (idle-probe loop) or treated sentinel pixels as a
+// far/off-map edge (endgame Attack/Move spam). Train-like cmds are exempt.
+// Bunker Unload_All encodes 0x28 (no xy) even when Cmd still holds None.
+inline bool should_filter_sentinel_xy(const Cmd& c) {
+  if (!is_bwapi_position_sentinel(c.x, c.y)) return false;
+  if (c.type == UCT::Unload_All && c.unitType == UT::Terran_Bunker) return false;
+  return command_packet_includes_xy(c.type);
 }
 
 inline void put16(std::vector<uint8_t>& b, int v) {
@@ -544,6 +586,7 @@ struct EncodeResult {
   int encoded = 0;
   int rejected = 0;
   int unsupported = 0;
+  int sentinel_filtered = 0;
 };
 
 // Encode a batch. Appends to `out_bytes` as a concatenated legacy stream
@@ -551,6 +594,10 @@ struct EncodeResult {
 inline EncodeResult encode_batch(const Cmd* cmds, int count, std::vector<uint8_t>& out_bytes) {
   EncodeResult r;
   for (int i = 0; i < count; ++i) {
+    if (should_filter_sentinel_xy(cmds[i])) {
+      ++r.sentinel_filtered;
+      continue;
+    }
     auto bytes = encode_legacy(cmds[i]);
     if (bytes.empty()) {
       if (cmds[i].type == UCT::Use_Tech_Unit || cmds[i].type == UCT::Use_Tech_Position
