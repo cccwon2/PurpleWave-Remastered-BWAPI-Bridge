@@ -98,6 +98,13 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(region-shim-contract-test)
   add_test(NAME region-shim-contract COMMAND region-shim-contract-test)
 
+  # Rematch must clear startLocationCount / GameData before first map fill.
+  add_executable(rematch-mapclear-contract-test tests/rematch_mapclear_contract_test.cpp)
+  target_include_directories(rematch-mapclear-contract-test PRIVATE "${BW}/include")
+  target_compile_definitions(rematch-mapclear-contract-test PRIVATE NOMINMAX)
+  jbwapi_msvc_warnings(rematch-mapclear-contract-test)
+  add_test(NAME rematch-mapclear-contract COMMAND rematch-mapclear-contract-test)
+
   # Gameless UnitCommand → legacy packet encoder.
   add_executable(jbwapi-unit-commands-test tests/jbwapi_unit_commands_test.cpp)
   target_include_directories(jbwapi-unit-commands-test PRIVATE "${SRC}")

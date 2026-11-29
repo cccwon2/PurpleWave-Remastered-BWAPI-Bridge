@@ -11,12 +11,10 @@
 
 namespace jbwapi_server {
 
-// v2_rc5_dedup_stable_fp: dedup fingerprints ignore volatile unit-target xy
-// (live-patched each frame) and quantize ground xy to 32px tiles; keeps
-// rc4 Select≤12 batching. Also retains rc5_refinery_attack (gas Invincible
-// clear; Attack_Unit on Refinery/Extractor/Assimilator → RightClick;
-// per-command translate skip). Rematch pipe reconnect retained; Probe Java untouched.
-inline constexpr const char* revision = "jbwapi_server_v2_rc5_dedup_stable_fp";
+// v2_rc5_rematch_mapclear: rematch zeroes shared GameData + startLocationCount
+// before first map fill (stale starts/units leaked into BWEM Asserter). Keeps
+// rc5_dedup_stable_fp fingerprints, rc5_refinery_attack, rematch pipe reconnect.
+inline constexpr const char* revision = "jbwapi_server_v2_rc5_rematch_mapclear";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,

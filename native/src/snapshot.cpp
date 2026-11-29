@@ -213,6 +213,11 @@ void Snapshot::update_map(uint32_t g,bool first) {
   if(first) {
     text(data->mapName,g+G::map_title,32); text(data->mapPathName,g+G::map_path,260);
     std::strcpy(data->mapFileName,data->mapPathName);
+    // Rematch reuses the same shared GameData. Without clearing the count,
+    // start locations append across matches and BWEM sees duplicated / stale
+    // starts (assignStartingLocations / Graph.computeDistances asserts).
+    data->startLocationCount=0;
+    data->mapHash[0]='\0';
     for (unsigned i=0;i<8;++i) {
       auto x=read<uint16_t>(g+G::start_position+i*4),y=read<uint16_t>(g+G::start_position+i*4+2);
       if (!x || !y) continue;
