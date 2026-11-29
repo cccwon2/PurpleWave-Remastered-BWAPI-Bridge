@@ -168,11 +168,100 @@ else {
     Write-Host "SKIP: javac/java unavailable for leftover-java Force tests"
 }
 
-# --- Script documents -launch auto-start ---
+# --- Rematch restart loop (default): SCR "alive" once after first exit → 2 Run-Remaster calls ---
+$workLoop = New-TempDir
+$dumpLoop = Join-Path $workLoop "remaster-dump.txt"
+$env:MOCK_REMASTER_DUMP = $dumpLoop
+$env:MOCK_REMASTER_APPEND = "1"
+Remove-Item Env:MOCK_REMASTER_EXIT_CODE -ErrorAction SilentlyContinue
+$loopOut = & $pwsh -NoProfile -File $startScript `
+    -JavaPath (Get-Command java).Source `
+    -GameWorkingDirectory $workLoop `
+    -TestStarCraftPid 81818 `
+    -SkipAttach `
+    -TestRemasterScript $mockRemaster `
+    -TestAliveAfterExits 1 `
+    -RematchRestartDelayMs 50 `
+    -Force 2>&1 | Out-String
+Assert-True ($LASTEXITCODE -eq 0) "Rematch loop exits 0 when SCR dies after restart (code=$LASTEXITCODE)"
+Assert-True (Test-Path -LiteralPath $dumpLoop) "Rematch loop dump written"
+if (Test-Path -LiteralPath $dumpLoop) {
+    $loopDump = Get-Content -LiteralPath $dumpLoop -Raw
+    $runMatches = [regex]::Matches($loopDump, '(?m)^Run=')
+    Assert-True ($runMatches.Count -eq 2) "Rematch loop invoked Run-Remaster twice (got $($runMatches.Count))"
+    Assert-True ($loopDump -match "ServerProcessId=81818") "Rematch loop remaster got ServerProcessId"
+}
+Assert-True ($loopOut -match "still alive" -or $loopOut -match "restarting for rematch") `
+    "Rematch loop logs restart while SCR alive"
+Remove-Item -LiteralPath $workLoop -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_REMASTER_DUMP -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_REMASTER_APPEND -ErrorAction SilentlyContinue
+
+# --- -SingleMatch: no restart even if SCR would stay alive ---
+$workSingle = New-TempDir
+$dumpSingle = Join-Path $workSingle "remaster-dump.txt"
+$env:MOCK_REMASTER_DUMP = $dumpSingle
+$env:MOCK_REMASTER_APPEND = "1"
+& $pwsh -NoProfile -File $startScript `
+    -JavaPath (Get-Command java).Source `
+    -GameWorkingDirectory $workSingle `
+    -TestStarCraftPid 91919 `
+    -SkipAttach `
+    -TestRemasterScript $mockRemaster `
+    -TestAliveAfterExits 5 `
+    -RematchRestartDelayMs 50 `
+    -SingleMatch `
+    -Force 2>&1 | Out-Null
+Assert-True ($LASTEXITCODE -eq 0) "-SingleMatch exits 0 (code=$LASTEXITCODE)"
+if (Test-Path -LiteralPath $dumpSingle) {
+    $singleDump = Get-Content -LiteralPath $dumpSingle -Raw
+    $singleRuns = [regex]::Matches($singleDump, '(?m)^Run=')
+    Assert-True ($singleRuns.Count -eq 1) "-SingleMatch invoked Run-Remaster once (got $($singleRuns.Count))"
+}
+else {
+    Assert-True $false "-SingleMatch dump missing"
+}
+Remove-Item -LiteralPath $workSingle -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_REMASTER_DUMP -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_REMASTER_APPEND -ErrorAction SilentlyContinue
+
+# --- Rematch loop restarts even when Run-Remaster exits non-zero (MATCH_ENDED / winerr 109) ---
+$workFail = New-TempDir
+$dumpFail = Join-Path $workFail "remaster-dump.txt"
+$env:MOCK_REMASTER_DUMP = $dumpFail
+$env:MOCK_REMASTER_APPEND = "1"
+$env:MOCK_REMASTER_EXIT_CODE = "109"
+$failOut = & $pwsh -NoProfile -File $startScript `
+    -JavaPath (Get-Command java).Source `
+    -GameWorkingDirectory $workFail `
+    -TestStarCraftPid 92020 `
+    -SkipAttach `
+    -TestRemasterScript $mockRemaster `
+    -TestAliveAfterExits 1 `
+    -RematchRestartDelayMs 50 `
+    -Force 2>&1 | Out-String
+# After second exit SCR "dead" → propagate last non-zero code
+Assert-True ($LASTEXITCODE -eq 109) "Rematch loop propagates last exit when SCR dies (code=$LASTEXITCODE)"
+if (Test-Path -LiteralPath $dumpFail) {
+    $failDump = Get-Content -LiteralPath $dumpFail -Raw
+    $failRuns = [regex]::Matches($failDump, '(?m)^Run=')
+    Assert-True ($failRuns.Count -eq 2) "Non-zero rematch still restarted once (got $($failRuns.Count))"
+}
+Assert-True ($failOut -match "restarting for rematch" -or $failOut -match "still alive") `
+    "Non-zero exit still triggers rematch restart while SCR alive"
+Remove-Item -LiteralPath $workFail -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_REMASTER_DUMP -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_REMASTER_APPEND -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_REMASTER_EXIT_CODE -ErrorAction SilentlyContinue
+
+# --- Script documents -launch auto-start + rematch controls ---
 $header = Get-Content -LiteralPath $startScript -Raw
 Assert-True ($header -match '-ArgumentList "-launch"' -or $header -match "-ArgumentList `"-launch`"") `
     "Script documents/uses -ArgumentList -launch"
 Assert-True ($header -match "Start-Process") "Script uses Start-Process for auto-start"
+Assert-True ($header -match '\$SingleMatch') "Script exposes -SingleMatch"
+Assert-True ($header -match 'RematchRestartDelayMs') "Script exposes RematchRestartDelayMs"
+Assert-True ($header -match 'CancelKeyPress') "Script registers Ctrl+C CancelKeyPress handler"
 
 if ($failed -gt 0) {
     Write-Host "$failed Start-PurpleWaveRemaster smoke test(s) failed" -ForegroundColor Red

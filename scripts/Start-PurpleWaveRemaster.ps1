@@ -11,6 +11,9 @@
        once the remaster main menu is up. If already running, skips wait/prompt.
     3) Unless -SkipAttach, runs scripts/Run-NativeBridge.ps1 (attach-menu) against that PID.
     4) Runs PurpleWaveDir\scripts\Run-Remaster.ps1 pinned to the SCR PID.
+       By default, while that StarCraft PID is still alive, if Run-Remaster exits (typical after
+       MATCH_ENDED / broken pipe), waits RematchRestartDelayMs (~2s) and restarts it for rematch.
+       Pass -SingleMatch to run once only. Ctrl+C exits the rematch loop cleanly (no restart).
 
   Does not use the Battle.net launcher. Auto-start binary is always StarCraft.exe under
   -GameWorkingDirectory (default: C:\Program Files (x86)\StarCraft\x86\StarCraft.exe).
@@ -23,6 +26,10 @@
     -BridgeDir 'native\build-win32\Release' `
     -JavaPath 'C:\Path\To\java.exe' `
     -Force
+
+.EXAMPLE
+  # One match only (disable rematch restart loop)
+  pwsh -NoProfile -File scripts\Start-PurpleWaveRemaster.ps1 -Force -SingleMatch
 
 .NOTES
   Prep/attach helper only — cloud agents must not run live SCR. Offline MOCK coverage lives
@@ -49,9 +56,16 @@ param(
     # After auto-starting SCR, skip the Korean Enter prompt (tests / non-interactive).
     [switch]$SkipMenuPrompt,
 
+    # Run Run-Remaster once and exit (disable default rematch restart loop).
+    [switch]$SingleMatch,
+
     # Max ms to wait for StarCraft process after auto-start.
     [ValidateRange(1000, 600000)]
     [int]$StarCraftStartTimeoutMs = 180000,
+
+    # Delay before restarting Run-Remaster when SCR is still alive (default ~2s).
+    [ValidateRange(0, 600000)]
+    [int]$RematchRestartDelayMs = 2000,
 
     # --- MOCK / test overrides (offline smoke; no live SCR) ---
     # Pretend this PID is already-running StarCraft (skip auto-start + menu prompt).
@@ -70,7 +84,11 @@ param(
     [string]$TestNativeBridgeScript = "",
 
     # Override Run-Remaster.ps1 path.
-    [string]$TestRemasterScript = ""
+    [string]$TestRemasterScript = "",
+
+    # MOCK rematch alive budget: after each Run-Remaster exit, report SCR alive this many
+    # times then dead. -1 = real Get-Process -Id check (default). Tests use >= 0.
+    [int]$TestAliveAfterExits = -1
 )
 
 Set-StrictMode -Version Latest
@@ -236,6 +254,27 @@ function Start-StarCraftExe {
     return $proc
 }
 
+function Test-StarCraftPidAlive {
+    param([int]$ProcessId)
+    # MOCK: consume TestAliveAfterExits budget (set in main). -1 → real PID check.
+    if ($script:testAliveBudget -ge 0) {
+        if ($script:testAliveBudget -gt 0) {
+            $script:testAliveBudget--
+            Write-Host ("MOCK/Test: StarCraft PID={0} still alive (budget left={1})" -f $ProcessId, $script:testAliveBudget)
+            return $true
+        }
+        Write-Host ("MOCK/Test: StarCraft PID={0} reported dead (alive budget exhausted)" -f $ProcessId)
+        return $false
+    }
+    try {
+        $null = Get-Process -Id $ProcessId -ErrorAction Stop
+        return $true
+    }
+    catch {
+        return $false
+    }
+}
+
 function Resolve-StarCraftTarget {
     param(
         [int]$TestPid,
@@ -393,15 +432,86 @@ if (-not (Test-Path -LiteralPath $GameWorkingDirectory -PathType Container)) {
     Write-ErrExit -Code 5 -Message "GameWorkingDirectory does not exist: $GameWorkingDirectory"
 }
 
-Write-Host "Starting PurpleWave Remaster client..."
-& pwsh -NoProfile -File $remasterScript `
-    -JavaPath $resolvedJava `
-    -GameWorkingDirectory $GameWorkingDirectory `
-    -ServerProcessId $scTarget.Id
-$pwCode = $LASTEXITCODE
-if ($pwCode -ne 0) {
-    Write-ErrExit -Code $pwCode -Message "Run-Remaster.ps1 failed with exit code $pwCode"
+# Rematch loop: PurpleWave Java often exits on MATCH_ENDED (broken pipe / winerr 109)
+# while SCR + bridge stay up waiting for game 2. Default: restart Run-Remaster while SCR alive.
+# -SingleMatch: one shot. Ctrl+C: clean stop (no further restart).
+$script:testAliveBudget = $TestAliveAfterExits
+$script:userCancel = $false
+$cancelHandler = $null
+try {
+    $cancelHandler = [ConsoleCancelEventHandler] {
+        param($sender, $e)
+        $e.Cancel = $true
+        $script:userCancel = $true
+        [Console]::Error.WriteLine("")
+        [Console]::Error.WriteLine("Ctrl+C received; stopping rematch loop (no restart)...")
+    }
+    [Console]::CancelKeyPress += $cancelHandler
+}
+catch {
+    # No console (non-interactive host) — rematch loop still works; Ctrl+C may kill process.
+    $cancelHandler = $null
 }
 
-Write-Host "PurpleWave Remaster start completed (SCR PID=$($scTarget.Id))."
-exit 0
+$runIndex = 0
+$lastCode = 0
+try {
+    while ($true) {
+        if ($script:userCancel) {
+            Write-Host "Exiting rematch loop (Ctrl+C)."
+            exit 0
+        }
+
+        $runIndex++
+        if ($runIndex -eq 1) {
+            Write-Host "Starting PurpleWave Remaster client..."
+        }
+        else {
+            Write-Host ("Rematch: restarting Run-Remaster (run {0})..." -f $runIndex)
+        }
+
+        & pwsh -NoProfile -File $remasterScript `
+            -JavaPath $resolvedJava `
+            -GameWorkingDirectory $GameWorkingDirectory `
+            -ServerProcessId $scTarget.Id
+        $lastCode = $LASTEXITCODE
+        if ($null -eq $lastCode) { $lastCode = 0 }
+
+        if ($script:userCancel) {
+            Write-Host "Ctrl+C during/after Run-Remaster; clean exit."
+            exit 0
+        }
+
+        if ($SingleMatch) {
+            if ($lastCode -ne 0) {
+                Write-ErrExit -Code $lastCode -Message "Run-Remaster.ps1 failed with exit code $lastCode"
+            }
+            Write-Host ("PurpleWave Remaster start completed (SCR PID={0}, -SingleMatch)." -f $scTarget.Id)
+            exit 0
+        }
+
+        $alive = Test-StarCraftPidAlive -ProcessId $scTarget.Id
+        if (-not $alive) {
+            if ($lastCode -ne 0) {
+                Write-ErrExit -Code $lastCode -Message ("Run-Remaster.ps1 exited {0} and StarCraft is no longer running" -f $lastCode)
+            }
+            Write-Host ("PurpleWave Remaster completed; StarCraft exited (SCR PID={0}, runs={1})." -f $scTarget.Id, $runIndex)
+            exit 0
+        }
+
+        Write-Host ("Run-Remaster exited (code={0}); StarCraft still alive — waiting {1}ms then restarting for rematch..." -f `
+            $lastCode, $RematchRestartDelayMs)
+        if ($RematchRestartDelayMs -gt 0) {
+            Start-Sleep -Milliseconds $RematchRestartDelayMs
+        }
+        if ($script:userCancel) {
+            Write-Host "Ctrl+C during rematch delay; clean exit."
+            exit 0
+        }
+    }
+}
+finally {
+    if ($null -ne $cancelHandler) {
+        try { [Console]::CancelKeyPress -= $cancelHandler } catch { }
+    }
+}
