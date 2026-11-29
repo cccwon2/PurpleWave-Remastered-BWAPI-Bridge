@@ -367,6 +367,16 @@ void update_frame() {
   if (!snapshot) {
     if (!external_server.game_data())
       throw std::runtime_error("JBWAPI server GameData mapping missing");
+    // Rematch path calls snapshot.reset() but the shared-memory GameData
+    // survives. Zero it before first-fill so prior match starts/units/tiles
+    // cannot leak into BWEM / JBWAPI (live: 3rd rematch BWEM Asserter).
+    std::memset(external_server.game_data(), 0, sizeof(BWAPI::GameData));
+    if (log_file) {
+      std::fprintf(log_file,
+          "{\"stage\":\"jbwapi_rematch_gamedata_clear\",\"revision\":\"%s\"}\n",
+          jbwapi_server::revision);
+      std::fflush(log_file);
+    }
     snapshot = std::make_unique<Snapshot>(external_server.game_data());
   }
   snapshot->ally_as_neutral = false;
