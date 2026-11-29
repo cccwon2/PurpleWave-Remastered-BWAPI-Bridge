@@ -165,6 +165,9 @@ def _normalize_cmd(
     unit_id: Optional[int] = None,
     tech_id: Optional[int] = None,
     upgrade_id: Optional[int] = None,
+    x: Optional[int] = None,
+    y: Optional[int] = None,
+    target_tag: Optional[int] = None,
 ) -> Dict[str, Any]:
     return {
         "frame": int(frame),
@@ -175,7 +178,40 @@ def _normalize_cmd(
         "unit_id": unit_id,
         "tech_id": tech_id,
         "upgrade_id": upgrade_id,
+        "x": int(x) if x is not None else None,
+        "y": int(y) if y is not None else None,
+        "target_tag": int(target_tag) if target_tag is not None else None,
     }
+
+
+def _extract_pos(raw: Dict[str, Any]) -> Tuple[Optional[int], Optional[int]]:
+    """Best-effort X/Y from screp JSON (Pos / PosX/PosY / X/Y)."""
+    pos = raw.get("Pos") or raw.get("pos")
+    if isinstance(pos, dict):
+        px = pos.get("X", pos.get("x"))
+        py = pos.get("Y", pos.get("y"))
+        if px is not None and py is not None:
+            return int(px), int(py)
+    px = raw.get("PosX", raw.get("X", raw.get("x")))
+    py = raw.get("PosY", raw.get("Y", raw.get("y")))
+    if px is not None and py is not None:
+        return int(px), int(py)
+    return None, None
+
+
+def _extract_target_tag(raw: Dict[str, Any]) -> Optional[int]:
+    for key in ("UnitTag", "unitTag", "Target", "target", "Tag", "tag"):
+        if key not in raw:
+            continue
+        val = raw[key]
+        if isinstance(val, dict):
+            tid = _enum_id(val)
+            if tid is not None:
+                return tid
+            continue
+        if isinstance(val, (int, float)):
+            return int(val)
+    return None
 
 
 def _enum_id(obj: Any) -> Optional[int]:
@@ -239,6 +275,8 @@ def parse_screp_json(data: Dict[str, Any]) -> Dict[str, Any]:
         unit_id = _enum_id(raw.get("Unit"))
         tech_id = _enum_id(raw.get("Tech"))
         upgrade_id = _enum_id(raw.get("Upgrade"))
+        x, y = _extract_pos(raw)
+        target_tag = _extract_target_tag(raw)
         cmds_out.append(
             _normalize_cmd(
                 int(frame),
@@ -248,6 +286,9 @@ def parse_screp_json(data: Dict[str, Any]) -> Dict[str, Any]:
                 unit_id=unit_id,
                 tech_id=tech_id,
                 upgrade_id=upgrade_id,
+                x=x,
+                y=y,
+                target_tag=target_tag,
             )
         )
 
@@ -419,6 +460,7 @@ def _parse_commands_section(data: bytes) -> List[Dict[str, Any]]:
             opcode = data[pos + 1]
             pos += 2
             unit_id = tech_id = upgrade_id = None
+            x = y = target_tag = None
             payload_size = _CMD_PAYLOAD.get(opcode)
 
             if opcode in (0x09, 0x0A, 0x0B):
@@ -440,7 +482,26 @@ def _parse_commands_section(data: bytes) -> List[Dict[str, Any]]:
                 if opcode in (0x1F, 0x23, 0x35) and len(payload) >= 2:
                     unit_id = struct.unpack_from("<H", payload, 0)[0]
                 elif opcode == 0x0C and len(payload) >= 7:
+                    # order + x + y + unit_type
+                    x = struct.unpack_from("<H", payload, 1)[0]
+                    y = struct.unpack_from("<H", payload, 3)[0]
                     unit_id = struct.unpack_from("<H", payload, 5)[0]
+                elif opcode == 0x14 and len(payload) >= 9:
+                    x, y = struct.unpack_from("<HH", payload, 0)
+                    target_tag = struct.unpack_from("<H", payload, 4)[0]
+                    unit_id = struct.unpack_from("<H", payload, 6)[0]
+                elif opcode == 0x15 and len(payload) >= 10:
+                    x, y = struct.unpack_from("<HH", payload, 0)
+                    target_tag = struct.unpack_from("<H", payload, 4)[0]
+                    unit_id = struct.unpack_from("<H", payload, 6)[0]
+                elif opcode == 0x60 and len(payload) >= 11:
+                    x, y = struct.unpack_from("<HH", payload, 0)
+                    target_tag = struct.unpack_from("<I", payload, 4)[0]
+                    unit_id = struct.unpack_from("<H", payload, 8)[0]
+                elif opcode == 0x61 and len(payload) >= 12:
+                    x, y = struct.unpack_from("<HH", payload, 0)
+                    target_tag = struct.unpack_from("<I", payload, 4)[0]
+                    unit_id = struct.unpack_from("<H", payload, 8)[0]
                 elif opcode == 0x30 and len(payload) >= 1:
                     tech_id = payload[0]
                 elif opcode == 0x32 and len(payload) >= 1:
@@ -454,6 +515,9 @@ def _parse_commands_section(data: bytes) -> List[Dict[str, Any]]:
                     unit_id=unit_id,
                     tech_id=tech_id,
                     upgrade_id=upgrade_id,
+                    x=x,
+                    y=y,
+                    target_tag=target_tag,
                 )
             )
         pos = block_end
@@ -596,8 +660,22 @@ def build_modern_rep_bytes(
                 block += struct.pack("<H", int(c.get("unit_id") or 0))
             elif opcode == 0x0C:
                 block.append(0x1F)  # PlaceProtossBuilding-ish
-                block += struct.pack("<HH", 10, 20)
+                bx = int(c["x"]) if c.get("x") is not None else 10
+                by = int(c["y"]) if c.get("y") is not None else 20
+                block += struct.pack("<HH", bx, by)
                 block += struct.pack("<H", int(c.get("unit_id") or 0))
+            elif opcode == 0x14:
+                rx = int(c["x"]) if c.get("x") is not None else 0
+                ry = int(c["y"]) if c.get("y") is not None else 0
+                tag = int(c.get("target_tag") or 0)
+                ut = int(c.get("unit_id") or 0)
+                block += struct.pack("<HHHHB", rx, ry, tag, ut, 0)
+            elif opcode == 0x60:
+                rx = int(c["x"]) if c.get("x") is not None else 0
+                ry = int(c["y"]) if c.get("y") is not None else 0
+                tag = int(c.get("target_tag") or 0)
+                ut = int(c.get("unit_id") or 0)
+                block += struct.pack("<HHIHB", rx, ry, tag, ut, 0)
             elif opcode == 0x30:
                 block.append(int(c.get("tech_id") or 0) & 0xFF)
             elif opcode == 0x32:
