@@ -321,6 +321,176 @@ int main() {
     expect(!should_filter_sentinel_xy(c), "bunker unload_all not filtered");
   }
 
+  // Batch: three Moves to the same tile → one Select(3)+0x14 (not 3×Select(1)).
+  {
+    Cmd cmds[3];
+    for (int i = 0; i < 3; ++i) {
+      cmds[i].type = UCT::Move;
+      cmds[i].unitIndex = 10 + i;
+      cmds[i].x = 100;
+      cmds[i].y = 200;
+    }
+    std::vector<uint8_t> out;
+    auto r = encode_batch(cmds, 3, out);
+    expect(r.encoded == 3 && r.select_groups == 1 && r.deduped == 0, "batch 3 moves counts");
+    expect(out.size() >= 2 && out[0] == 0x09 && out[1] == 3, "batch select count 3");
+    expect(out[2] == 11 && out[3] == 0 && out[4] == 12 && out[5] == 0 && out[6] == 13 && out[7] == 0,
+        "batch select unit ids");
+    expect(out[8] == 0x14, "batch shared 0x14 action");
+    // No second select in stream.
+    int selects = 0;
+    for (size_t i = 0; i < out.size();) {
+      if (out[i] == 0x09) {
+        ++selects;
+        if (i + 1 >= out.size()) break;
+        i += 2 + static_cast<size_t>(out[i + 1]) * 2;
+      } else {
+        ++i;
+      }
+    }
+    expect(selects == 1, "batch only one select packet");
+  }
+
+  // Batch cap: 13 identical Attack_Moves → Select(12)+action then Select(1)+action.
+  {
+    Cmd cmds[13];
+    for (int i = 0; i < 13; ++i) {
+      cmds[i].type = UCT::Attack_Move;
+      cmds[i].unitIndex = i;
+      cmds[i].x = 50;
+      cmds[i].y = 60;
+    }
+    std::vector<uint8_t> out;
+    auto r = encode_batch(cmds, 13, out);
+    expect(r.encoded == 13 && r.select_groups == 2, "batch 13 → 2 select groups");
+    expect(out[0] == 0x09 && out[1] == 12, "first select 12");
+  }
+
+  // Mixed Right_Click_Unit same target → batch; Train stays solo.
+  {
+    Cmd cmds[4];
+    for (int i = 0; i < 3; ++i) {
+      cmds[i].type = UCT::Right_Click_Unit;
+      cmds[i].unitIndex = i;
+      cmds[i].targetIndex = 20;
+      cmds[i].x = 1500;
+      cmds[i].y = 1600;
+      cmds[i].targetType = 176;
+    }
+    cmds[3].type = UCT::Train;
+    cmds[3].unitIndex = 99;
+    cmds[3].extra = UT::Protoss_Probe;
+    cmds[3].unitType = 160;
+    std::vector<uint8_t> out;
+    auto r = encode_batch(cmds, 4, out);
+    expect(r.encoded == 4 && r.select_groups == 2, "rc batch + train solo groups");
+    expect(out[0] == 0x09 && out[1] == 3, "rc select 3 first");
+  }
+
+  // Different destinations must not merge.
+  {
+    Cmd cmds[2];
+    cmds[0].type = UCT::Move;
+    cmds[0].unitIndex = 1;
+    cmds[0].x = 10;
+    cmds[0].y = 10;
+    cmds[1].type = UCT::Move;
+    cmds[1].unitIndex = 2;
+    cmds[1].x = 20;
+    cmds[1].y = 20;
+    std::vector<uint8_t> out;
+    auto r = encode_batch(cmds, 2, out);
+    expect(r.encoded == 2 && r.select_groups == 2, "different move tiles not batched");
+  }
+
+  // Dedup: identical Move for same unit within window is dropped.
+  {
+    CommandDeduper dedup;
+    dedup.window_frames = 12;
+    Cmd c;
+    c.type = UCT::Move;
+    c.unitIndex = 5;
+    c.x = 100;
+    c.y = 200;
+    std::vector<uint8_t> out1, out2, out3;
+    auto r1 = encode_batch(&c, 1, out1, &dedup, 100);
+    auto r2 = encode_batch(&c, 1, out2, &dedup, 105);
+    auto r3 = encode_batch(&c, 1, out3, &dedup, 112);  // dt=12 → allow
+    expect(r1.encoded == 1 && r1.deduped == 0 && !out1.empty(), "dedup first submit");
+    expect(r2.encoded == 0 && r2.deduped == 1 && out2.empty(), "dedup within window");
+    expect(r3.encoded == 1 && r3.deduped == 0 && !out3.empty(), "dedup after window");
+  }
+
+  // Dedup: retarget (different action) always passes.
+  {
+    CommandDeduper dedup;
+    Cmd a, b;
+    a.type = UCT::Move;
+    a.unitIndex = 1;
+    a.x = 1;
+    a.y = 1;
+    b = a;
+    b.x = 2;
+    std::vector<uint8_t> out;
+    auto r1 = encode_batch(&a, 1, out, &dedup, 10);
+    auto r2 = encode_batch(&b, 1, out, &dedup, 11);
+    expect(r1.encoded == 1 && r2.encoded == 1 && r2.deduped == 0, "dedup allows retarget");
+  }
+
+  // Dedup reset clears memory.
+  {
+    CommandDeduper dedup;
+    Cmd c;
+    c.type = UCT::Attack_Unit;
+    c.unitIndex = 0;
+    c.targetIndex = 7;
+    c.x = 10;
+    c.y = 20;
+    std::vector<uint8_t> out;
+    encode_batch(&c, 1, out, &dedup, 1);
+    out.clear();
+    auto mid = encode_batch(&c, 1, out, &dedup, 2);
+    expect(mid.deduped == 1, "dedup before reset");
+    dedup.reset();
+    out.clear();
+    auto after = encode_batch(&c, 1, out, &dedup, 3);
+    expect(after.encoded == 1 && after.deduped == 0, "dedup after reset");
+  }
+
+  // Same-frame duplicate unit+action in one ingress → second dropped.
+  {
+    CommandDeduper dedup;
+    Cmd cmds[2];
+    cmds[0].type = UCT::Right_Click_Position;
+    cmds[0].unitIndex = 3;
+    cmds[0].x = 9;
+    cmds[0].y = 9;
+    cmds[1] = cmds[0];
+    std::vector<uint8_t> out;
+    auto r1 = encode_batch(cmds, 2, out, &dedup, 50);
+    expect(r1.encoded == 1 && r1.deduped == 1 && r1.select_groups == 1,
+        "same-frame duplicate unit deduped");
+    out.clear();
+    auto r2 = encode_batch(&cmds[0], 1, out, &dedup, 50);
+    expect(r2.deduped == 1 && r2.encoded == 0, "same-frame cross-call dedup");
+  }
+
+  // Two distinct units, same Right_Click → Select(2) when deduper set.
+  {
+    CommandDeduper dedup;
+    Cmd cmds[2];
+    cmds[0].type = UCT::Right_Click_Position;
+    cmds[0].unitIndex = 3;
+    cmds[0].x = 9;
+    cmds[0].y = 9;
+    cmds[1] = cmds[0];
+    cmds[1].unitIndex = 4;
+    std::vector<uint8_t> out;
+    auto r = encode_batch(cmds, 2, out, &dedup, 60);
+    expect(r.encoded == 2 && r.deduped == 0 && r.select_groups == 1 && out[1] == 2,
+        "two units same RC batched with deduper");
+  }
+
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;
