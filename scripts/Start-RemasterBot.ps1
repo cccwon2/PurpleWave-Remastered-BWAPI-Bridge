@@ -780,21 +780,39 @@ function Invoke-NativeExeClient {
     $exeResolved = (Resolve-Path -LiteralPath $Path).Path
 
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = $exeResolved
     $psi.WorkingDirectory = $GameWorkDir
     $psi.UseShellExecute = $false
-    foreach ($a in @($ExeArgumentList)) {
-        if ($null -ne $a -and "$a".Length -gt 0) {
-            $null = $psi.ArgumentList.Add("$a")
+
+    # CreateProcess cannot launch .cmd/.bat with UseShellExecute=false; wrap via cmd.exe.
+    $isBatch = $exeResolved -match '\.(?i:cmd|bat)$'
+    if ($isBatch) {
+        $comSpec = if ($env:ComSpec) { $env:ComSpec } else { "cmd.exe" }
+        $psi.FileName = $comSpec
+        $null = $psi.ArgumentList.Add("/d")
+        $null = $psi.ArgumentList.Add("/c")
+        # Single command string: "path\to\file.cmd" arg1 arg2
+        $cmdParts = [System.Collections.Generic.List[string]]::new()
+        $cmdParts.Add(('"{0}"' -f $exeResolved)) | Out-Null
+        foreach ($a in @($ExeArgumentList)) {
+            if ($null -ne $a -and "$a".Length -gt 0) {
+                $escaped = ("$a").Replace('"', '""')
+                $cmdParts.Add(('"{0}"' -f $escaped)) | Out-Null
+            }
         }
+        $null = $psi.ArgumentList.Add(($cmdParts -join " "))
     }
-    # Native bots usually take no JVM-style args; leave ExeArgs authoritative.
-    if ($ServerPid -gt 0) {
-        # Tip only — pin is bot-specific.
+    else {
+        $psi.FileName = $exeResolved
+        foreach ($a in @($ExeArgumentList)) {
+            if ($null -ne $a -and "$a".Length -gt 0) {
+                $null = $psi.ArgumentList.Add("$a")
+            }
+        }
     }
 
     Write-Host "Starting NativeExe client"
     Write-Host "  exe: $exeResolved"
+    if ($isBatch) { Write-Host "  via: cmd.exe /c (batch wrapper)" }
     Write-Host "  cwd: $GameWorkDir"
     if ($ServerPid -gt 0) { Write-Host "  tip: pin SCR PID=$ServerPid via bot-specific args if supported" }
 

@@ -13,7 +13,13 @@ $exportScript = Join-Path $repoRoot "scripts/Export-MatchReport.ps1"
 $runRemaster = Join-Path $repoRoot "scripts/Run-Remaster.ps1"
 $mockRemaster = Join-Path $PSScriptRoot "mock-remaster.ps1"
 $mockNative = Join-Path $PSScriptRoot "mock-native-bridge-attach.ps1"
-$mockExeClient = Join-Path $PSScriptRoot "mock-native-exe-client.sh"
+# Windows CI cannot execute .sh as NativeExe; Linux/mac use the shell mock.
+$mockExeClient = if ($IsWindows) {
+    Join-Path $PSScriptRoot "mock-native-exe-client.cmd"
+}
+else {
+    Join-Path $PSScriptRoot "mock-native-exe-client.sh"
+}
 $fixture = Join-Path $PSScriptRoot "fixtures/sample-bridge.log.txt"
 
 function Assert-True {
@@ -90,16 +96,18 @@ $workMissing = New-TempDir
 Assert-True ($LASTEXITCODE -eq 2) "JavaJar without JarPath/ClientScript exits 2 (code=$LASTEXITCODE)"
 Remove-Item -LiteralPath $workMissing -Recurse -Force -ErrorAction SilentlyContinue
 
-# --- NativeExe via shell mock client (avoids argv array loss across pwsh -File) ---
+# --- NativeExe via OS mock client (.cmd on Windows, .sh elsewhere) ---
 $workExe = New-TempDir
 $dumpExe = Join-Path $workExe "exe-dump.txt"
 $env:MOCK_NATIVE_EXE_DUMP = $dumpExe
 if (-not (Test-Path -LiteralPath $mockExeClient)) {
-    Assert-True $false "mock-native-exe-client.sh missing"
+    Assert-True $false "NativeExe mock missing: $mockExeClient"
 }
 else {
-    try { & chmod +x $mockExeClient 2>$null } catch { }
-    & $pwsh -NoProfile -File $startScript `
+    if (-not $IsWindows) {
+        try { & chmod +x $mockExeClient 2>$null } catch { }
+    }
+    $nativeOut = & $pwsh -NoProfile -File $startScript `
         -BotType NativeExe `
         -BotName MockNative `
         -ExePath $mockExeClient `
@@ -109,9 +117,12 @@ else {
         -SkipAttach `
         -SkipMatchReport `
         -SingleMatch `
-        -Force 2>&1 | Out-Null
+        -Force 2>&1 | Out-String
     Assert-True ($LASTEXITCODE -eq 0) "NativeExe SkipAttach exits 0 (code=$LASTEXITCODE)"
     Assert-True (Test-Path -LiteralPath $dumpExe) "NativeExe MOCK dump written"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "NativeExe failure output:`n$nativeOut" -ForegroundColor Yellow
+    }
 }
 Remove-Item -LiteralPath $workExe -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item Env:MOCK_NATIVE_EXE_DUMP -ErrorAction SilentlyContinue
