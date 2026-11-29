@@ -111,7 +111,7 @@ if (Test-Path -LiteralPath $passMd) {
     Assert-True ($pt -match '6/30') "Stats report rate-limit 6/30"
     Assert-True ($pt -match 'Select' -or $pt -match 'Move_RC_Position' -or $pt -match 'Train') `
         "Stats report has top opcodes"
-    Assert-True ($pt -match '1080' -or $pt -match 'Bridge APM') "Stats report has APM est"
+    Assert-True ($pt -match '\| Bridge APM est\. \| 18 \|') "Stats report BridgeApmEstimate=18 (packets/game_minutes)"
 }
 Remove-Item -LiteralPath $passDir -Recurse -Force -ErrorAction SilentlyContinue
 
