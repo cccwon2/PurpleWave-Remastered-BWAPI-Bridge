@@ -59,6 +59,7 @@ if ($History) { $argv += @("--history", $History) }
 if ($Config) { $argv += @("--config", $Config) }
 if ($RepoRoot) { $argv += @("--repo-root", $RepoRoot) }
 
-Write-Host "Starting dashboard → http://${HostAddress}:${Port}/"
+# Do not print a URL here — server.py prints the real bound port after listen.
+Write-Host "Starting dashboard..."
 & $python @argv
 exit $LASTEXITCODE

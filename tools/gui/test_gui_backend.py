@@ -398,12 +398,27 @@ class DashboardUrlTests(unittest.TestCase):
             ),
             "http://127.0.0.1:8765/",
         )
+        # ProcessManager prefixes server.py's post-bind banner with [dashboard].
+        self.assertEqual(
+            gb.parse_dashboard_url(
+                "[dashboard] bridge dashboard (live) http://127.0.0.1:8772/"
+            ),
+            "http://127.0.0.1:8772/",
+        )
+        self.assertEqual(
+            gb.parse_dashboard_url(
+                "[dashboard] bridge dashboard (demo) http://127.0.0.1:8765/"
+            ),
+            "http://127.0.0.1:8765/",
+        )
         self.assertEqual(
             gb.parse_dashboard_url("ready at http://localhost:9000"),
             "http://localhost:9000",
         )
         self.assertIsNone(gb.parse_dashboard_url("no url here"))
         self.assertIsNone(gb.parse_dashboard_url(""))
+        # URL-less launcher line must not invent a default.
+        self.assertIsNone(gb.parse_dashboard_url("[dashboard] Starting dashboard..."))
 
 
 class OverlayReuseTests(unittest.TestCase):
