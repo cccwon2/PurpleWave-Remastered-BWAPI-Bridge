@@ -254,25 +254,34 @@ Remove-Item Env:MOCK_REMASTER_DUMP -ErrorAction SilentlyContinue
 Remove-Item Env:MOCK_REMASTER_APPEND -ErrorAction SilentlyContinue
 Remove-Item Env:MOCK_REMASTER_EXIT_CODE -ErrorAction SilentlyContinue
 
-# --- Script documents -launch auto-start + rematch + auto-attach controls ---
-$header = Get-Content -LiteralPath $startScript -Raw
-Assert-True ($header -match '-ArgumentList "-launch"' -or $header -match "-ArgumentList `"-launch`"") `
-    "Script documents/uses -ArgumentList -launch"
-Assert-True ($header -match "Start-Process") "Script uses Start-Process for auto-start"
-Assert-True ($header -match '\$SingleMatch') "Script exposes -SingleMatch"
-Assert-True ($header -match 'RematchRestartDelayMs') "Script exposes RematchRestartDelayMs"
-Assert-True ($header -match 'CancelKeyPress') "Script registers Ctrl+C CancelKeyPress handler"
-Assert-True ($header -match '\$WaitForEnter') "Script exposes -WaitForEnter"
-Assert-True ($header -match 'AutoAttachDelaySeconds') "Script exposes AutoAttachDelaySeconds"
-Assert-True ($header -match 'MainWindowHandle') "Script polls MainWindowHandle for auto-attach"
-Assert-True ($header -match 'Wait-ForStarCraftWindowReady' -or $header -match 'Wait-ForAutoAttachReady') `
-    "Script defines window-ready wait helper"
-Assert-True ($header -match 'WaitForExit' -or $header -match 'must block until its java') `
-    "Start script documents blocking Run-Remaster / java wait"
+# --- Compat wrapper forwards to Start-RemasterBot; implementation lives there ---
+$genericScript = Join-Path $repoRoot "scripts/Start-RemasterBot.ps1"
+Assert-True (Test-Path -LiteralPath $genericScript) "Start-RemasterBot.ps1 present"
+$wrapHeader = Get-Content -LiteralPath $startScript -Raw
+Assert-True ($wrapHeader -match 'Start-RemasterBot\.ps1') "Compat wrapper calls Start-RemasterBot.ps1"
+Assert-True ($wrapHeader -match '\$SingleMatch') "Wrapper exposes -SingleMatch"
+Assert-True ($wrapHeader -match 'RematchRestartDelayMs') "Wrapper exposes RematchRestartDelayMs"
+Assert-True ($wrapHeader -match '\$WaitForEnter') "Wrapper exposes -WaitForEnter"
+Assert-True ($wrapHeader -match 'AutoAttachDelaySeconds') "Wrapper exposes AutoAttachDelaySeconds"
 
-# --- Vendor Run-Remaster.ps1 must block on java + refuse duplicate jar ---
-$runRemaster = Join-Path $repoRoot "docs/purplewave-remaster/Run-Remaster.ps1"
-Assert-True (Test-Path -LiteralPath $runRemaster) "Vendor Run-Remaster.ps1 present"
+$header = Get-Content -LiteralPath $genericScript -Raw
+Assert-True ($header -match '-ArgumentList "-launch"' -or $header -match "-ArgumentList `"-launch`"") `
+    "Generic script documents/uses -ArgumentList -launch"
+Assert-True ($header -match "Start-Process") "Generic script uses Start-Process for auto-start"
+Assert-True ($header -match 'CancelKeyPress') "Generic script registers Ctrl+C CancelKeyPress handler"
+Assert-True ($header -match 'MainWindowHandle') "Generic script polls MainWindowHandle for auto-attach"
+Assert-True ($header -match 'Wait-ForStarCraftWindowReady' -or $header -match 'Wait-ForAutoAttachReady') `
+    "Generic script defines window-ready wait helper"
+Assert-True ($header -match 'WaitForExit' -or $header -match 'must block until its java' -or $header -match 'waiting until java exits') `
+    "Generic script documents blocking client / java wait"
+Assert-True ($header -match 'Export-MatchReport') "Generic script integrates Export-MatchReport"
+
+# --- Stabilized Run-Remaster.ps1 must block on java + refuse duplicate jar ---
+$runRemaster = Join-Path $repoRoot "scripts/Run-Remaster.ps1"
+if (-not (Test-Path -LiteralPath $runRemaster)) {
+    $runRemaster = Join-Path $repoRoot "docs/purplewave-remaster/Run-Remaster.ps1"
+}
+Assert-True (Test-Path -LiteralPath $runRemaster) "Run-Remaster.ps1 present"
 $rr = Get-Content -LiteralPath $runRemaster -Raw
 Assert-True ($rr -match 'WaitForExit') "Run-Remaster waits for java (WaitForExit)"
 Assert-True ($rr -match 'Refusing duplicate start') "Run-Remaster refuses duplicate jar java"

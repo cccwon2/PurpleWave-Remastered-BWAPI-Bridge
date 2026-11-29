@@ -27,14 +27,17 @@ pwsh -NoProfile -File scripts\Build-NativeBridge.ps1
 # Optional: only resolve cmake/ctest (no configure/build)
 # pwsh -NoProfile -File scripts\Build-NativeBridge.ps1 -ResolveToolsOnly
 
-# 3. One-click SCR + attach + PurpleWave
+# 3. One-click SCR + attach + PurpleWave (compat wrapper around Start-RemasterBot.ps1)
 # Default: wait until StarCraft main window is ready, AutoAttachDelaySeconds (8), then attach.
 # Optional: -WaitForEnter (old manual Enter-at-menu), -AutoAttachDelaySeconds N
+# Other BWAPI bots: scripts\Start-RemasterBot.ps1 -BotType JavaJar|NativeExe ...
 pwsh -NoProfile -File scripts\Start-PurpleWaveRemaster.ps1 -Force
 
 # 4. After a match (or mid-run), confirm bridge.log next to the loaded DLL
+#    Launcher also writes reports/match_<timestamp>.md + reports/history.csv
 Get-Item .\native\build-win32\Release\bridge.log
 Get-Content .\native\build-win32\Release\bridge.log -Tail 40
+Get-ChildItem .\reports\match_*.md | Select-Object -Last 1
 ```
 
 Default `BridgeDir` for the launcher is `native\build-win32\Release`. If that folder has no DLL, the script searches the repo for the newest `pluto-scr.dll`. After `StarCraft.exe -launch` (or if SCR is already running), the start script polls until `MainWindowHandle -ne 0`, waits `-AutoAttachDelaySeconds` (default 8), then attaches — no Enter key required unless you pass `-WaitForEnter`.

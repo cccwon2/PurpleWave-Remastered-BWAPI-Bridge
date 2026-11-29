@@ -1,0 +1,231 @@
+# Offline/MOCK smoke tests for Start-RemasterBot.ps1 (+ syntax of related scripts).
+# Run: pwsh -File src/test/powershell/StartRemasterBot.Tests.ps1
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$repoRoot = Resolve-Path (Join-Path $PSScriptRoot "../../..")
+$failed = 0
+$pwsh = (Get-Command pwsh).Source
+$startScript = Join-Path $repoRoot "scripts/Start-RemasterBot.ps1"
+$pwWrapper = Join-Path $repoRoot "scripts/Start-PurpleWaveRemaster.ps1"
+$exportScript = Join-Path $repoRoot "scripts/Export-MatchReport.ps1"
+$runRemaster = Join-Path $repoRoot "scripts/Run-Remaster.ps1"
+$mockRemaster = Join-Path $PSScriptRoot "mock-remaster.ps1"
+$mockNative = Join-Path $PSScriptRoot "mock-native-bridge-attach.ps1"
+$mockExeClient = Join-Path $PSScriptRoot "mock-native-exe-client.sh"
+$fixture = Join-Path $PSScriptRoot "fixtures/sample-bridge.log.txt"
+
+function Assert-True {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) {
+        Write-Host "FAIL: $Message" -ForegroundColor Red
+        $script:failed++
+    }
+    else {
+        Write-Host "PASS: $Message" -ForegroundColor Green
+    }
+}
+
+function New-TempDir {
+    $d = Join-Path ([IO.Path]::GetTempPath()) ("pw-bot-" + [guid]::NewGuid())
+    New-Item -ItemType Directory -Force -Path $d | Out-Null
+    return $d
+}
+
+function Assert-Parses {
+    param([string]$Path, [string]$Label)
+    $tokens = $null
+    $errors = $null
+    $null = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors)
+    Assert-True (@($errors).Count -eq 0) "$Label parses with no errors"
+}
+
+Write-Host "RepoRoot=$repoRoot"
+
+Assert-True (Test-Path -LiteralPath $startScript) "Start-RemasterBot.ps1 present"
+Assert-True (Test-Path -LiteralPath $pwWrapper) "Start-PurpleWaveRemaster.ps1 present"
+Assert-True (Test-Path -LiteralPath $runRemaster) "scripts/Run-Remaster.ps1 present"
+
+Assert-Parses -Path $startScript -Label "Start-RemasterBot.ps1"
+Assert-Parses -Path $pwWrapper -Label "Start-PurpleWaveRemaster.ps1"
+Assert-Parses -Path $exportScript -Label "Export-MatchReport.ps1"
+Assert-Parses -Path $runRemaster -Label "scripts/Run-Remaster.ps1"
+
+# --- Wrapper is thin (calls Start-RemasterBot) ---
+$wrapText = Get-Content -LiteralPath $pwWrapper -Raw
+Assert-True ($wrapText -match 'Start-RemasterBot\.ps1') "Wrapper references Start-RemasterBot.ps1"
+Assert-True ($wrapText -match 'JavaJar') "Wrapper sets BotType JavaJar"
+Assert-True ($wrapText -match 'SyncRemasterScript') "Wrapper enables SyncRemasterScript"
+
+# --- JavaJar SkipAttach + MOCK remaster ---
+$workJar = New-TempDir
+$dumpJar = Join-Path $workJar "remaster-dump.txt"
+$env:MOCK_REMASTER_DUMP = $dumpJar
+& $pwsh -NoProfile -File $startScript `
+    -BotType JavaJar `
+    -BotName TestJar `
+    -JavaPath (Get-Command java).Source `
+    -GameWorkingDirectory $workJar `
+    -TestStarCraftPid 4242 `
+    -SkipAttach `
+    -SkipMatchReport `
+    -TestRemasterScript $mockRemaster `
+    -Force 2>&1 | Out-Null
+Assert-True ($LASTEXITCODE -eq 0) "JavaJar SkipAttach exits 0 (code=$LASTEXITCODE)"
+Assert-True (Test-Path -LiteralPath $dumpJar) "JavaJar MOCK remaster dump written"
+Remove-Item -LiteralPath $workJar -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_REMASTER_DUMP -ErrorAction SilentlyContinue
+
+# --- JavaJar missing jar/script exits 2 ---
+$workMissing = New-TempDir
+& $pwsh -NoProfile -File $startScript `
+    -BotType JavaJar `
+    -JavaPath (Get-Command java).Source `
+    -GameWorkingDirectory $workMissing `
+    -TestStarCraftPid 4243 `
+    -SkipAttach `
+    -SkipMatchReport `
+    -Force 2>&1 | Out-Null
+Assert-True ($LASTEXITCODE -eq 2) "JavaJar without JarPath/ClientScript exits 2 (code=$LASTEXITCODE)"
+Remove-Item -LiteralPath $workMissing -Recurse -Force -ErrorAction SilentlyContinue
+
+# --- NativeExe via shell mock client (avoids argv array loss across pwsh -File) ---
+$workExe = New-TempDir
+$dumpExe = Join-Path $workExe "exe-dump.txt"
+$env:MOCK_NATIVE_EXE_DUMP = $dumpExe
+if (-not (Test-Path -LiteralPath $mockExeClient)) {
+    Assert-True $false "mock-native-exe-client.sh missing"
+}
+else {
+    try { & chmod +x $mockExeClient 2>$null } catch { }
+    & $pwsh -NoProfile -File $startScript `
+        -BotType NativeExe `
+        -BotName MockNative `
+        -ExePath $mockExeClient `
+        -ExeArgs "arg1","arg2" `
+        -GameWorkingDirectory $workExe `
+        -TestStarCraftPid 52525 `
+        -SkipAttach `
+        -SkipMatchReport `
+        -SingleMatch `
+        -Force 2>&1 | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) "NativeExe SkipAttach exits 0 (code=$LASTEXITCODE)"
+    Assert-True (Test-Path -LiteralPath $dumpExe) "NativeExe MOCK dump written"
+}
+Remove-Item -LiteralPath $workExe -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_NATIVE_EXE_DUMP -ErrorAction SilentlyContinue
+
+# --- NativeExe missing ExePath exits 2 ---
+& $pwsh -NoProfile -File $startScript `
+    -BotType NativeExe `
+    -GameWorkingDirectory (New-TempDir) `
+    -TestStarCraftPid 52526 `
+    -SkipAttach `
+    -SkipMatchReport `
+    -Force 2>&1 | Out-Null
+Assert-True ($LASTEXITCODE -eq 2) "NativeExe without ExePath exits 2 (code=$LASTEXITCODE)"
+
+# --- Match report auto-run after client exit ---
+$workReport = New-TempDir
+$bridgeDir = Join-Path $workReport "bridge"
+New-Item -ItemType Directory -Force -Path $bridgeDir | Out-Null
+Copy-Item -LiteralPath $fixture -Destination (Join-Path $bridgeDir "bridge.log") -Force
+Set-Content -LiteralPath (Join-Path $bridgeDir "pluto-scr.dll") -Value "mock" -Encoding utf8
+$dumpR = Join-Path $workReport "remaster-dump.txt"
+$reports = Join-Path $workReport "reports"
+$env:MOCK_REMASTER_DUMP = $dumpR
+& $pwsh -NoProfile -File $startScript `
+    -BotType JavaJar `
+    -BotName ReportBot `
+    -JavaPath (Get-Command java).Source `
+    -GameWorkingDirectory $workReport `
+    -BridgeDir $bridgeDir `
+    -ReportsDirectory $reports `
+    -TestStarCraftPid 62626 `
+    -SkipAttach `
+    -SingleMatch `
+    -TestRemasterScript $mockRemaster `
+    -Force 2>&1 | Out-Null
+Assert-True ($LASTEXITCODE -eq 0) "Auto report path exits 0 (code=$LASTEXITCODE)"
+$mdFiles = @(Get-ChildItem -LiteralPath $reports -Filter "match_*.md" -ErrorAction SilentlyContinue)
+$csvFile = Join-Path $reports "history.csv"
+Assert-True ($mdFiles.Count -ge 1) "Auto-exported match_*.md"
+Assert-True (Test-Path -LiteralPath $csvFile) "Auto-exported history.csv"
+Remove-Item -LiteralPath $workReport -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_REMASTER_DUMP -ErrorAction SilentlyContinue
+
+# --- Run-Remaster sync into PurpleWaveDir ---
+$pwDir = New-TempDir
+$workSync = New-TempDir
+$dumpSync = Join-Path $workSync "remaster-dump.txt"
+$env:MOCK_REMASTER_DUMP = $dumpSync
+# Without TestRemasterScript, sync should copy vendor → PurpleWaveDir\scripts then...
+# but that would try to run real Run-Remaster (needs jar). Use TestRemasterScript and
+# separately exercise Sync- via a dedicated sync-only check: copy helper ourselves.
+$vendor = Join-Path $repoRoot "scripts/Run-Remaster.ps1"
+$destScripts = Join-Path $pwDir "scripts"
+New-Item -ItemType Directory -Force -Path $destScripts | Out-Null
+# Invoke launcher once with TestRemasterScript so sync still runs (PurpleWaveDir set).
+# Start-RemasterBot SyncRemasterScript copies vendor even when TestRemasterScript overrides launch.
+& $pwsh -NoProfile -File $startScript `
+    -BotType JavaJar `
+    -PurpleWaveDir $pwDir `
+    -SyncRemasterScript `
+    -JavaPath (Get-Command java).Source `
+    -GameWorkingDirectory $workSync `
+    -TestStarCraftPid 72727 `
+    -SkipAttach `
+    -SkipMatchReport `
+    -TestRemasterScript $mockRemaster `
+    -Force 2>&1 | Out-Null
+Assert-True ($LASTEXITCODE -eq 0) "SyncRemasterScript path exits 0 (code=$LASTEXITCODE)"
+$synced = Join-Path $destScripts "Run-Remaster.ps1"
+Assert-True (Test-Path -LiteralPath $synced) "Run-Remaster.ps1 synced into PurpleWaveDir\scripts"
+if ((Test-Path -LiteralPath $synced) -and (Test-Path -LiteralPath $vendor)) {
+    $h1 = (Get-FileHash -LiteralPath $vendor -Algorithm SHA256).Hash
+    $h2 = (Get-FileHash -LiteralPath $synced -Algorithm SHA256).Hash
+    Assert-True ($h1 -eq $h2) "Synced Run-Remaster hash matches vendor"
+}
+Remove-Item -LiteralPath $pwDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $workSync -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_REMASTER_DUMP -ErrorAction SilentlyContinue
+
+# --- Attach path still works ---
+$workAttach = New-TempDir
+$bridgeAttach = Join-Path $workAttach "bridge"
+New-Item -ItemType Directory -Force -Path $bridgeAttach | Out-Null
+Set-Content -LiteralPath (Join-Path $bridgeAttach "pluto-scr.dll") -Value "mock" -Encoding utf8
+Set-Content -LiteralPath (Join-Path $bridgeAttach "scr-loader.exe") -Value "mock" -Encoding utf8
+$nativeDump = Join-Path $workAttach "native-dump.txt"
+$remasterDump = Join-Path $workAttach "remaster-dump.txt"
+$env:MOCK_NATIVE_DUMP = $nativeDump
+$env:MOCK_REMASTER_DUMP = $remasterDump
+& $pwsh -NoProfile -File $startScript `
+    -BotType JavaJar `
+    -JavaPath (Get-Command java).Source `
+    -GameWorkingDirectory $workAttach `
+    -BridgeDir $bridgeAttach `
+    -LogDirectory (Join-Path $workAttach "logs") `
+    -TestStarCraftPid 82828 `
+    -TestStarCraftStartTicks 638000000000000000L `
+    -TestNativeBridgeScript $mockNative `
+    -TestRemasterScript $mockRemaster `
+    -SkipMatchReport `
+    -Force 2>&1 | Out-Null
+Assert-True ($LASTEXITCODE -eq 0) "Attach + MOCK native/remaster exits 0 (code=$LASTEXITCODE)"
+Assert-True (Test-Path -LiteralPath $nativeDump) "MOCK native dump written"
+if (Test-Path -LiteralPath $nativeDump) {
+    $n = Get-Content -LiteralPath $nativeDump -Raw
+    Assert-True ($n -match "AttachMode=attach-menu") "Native got AttachMode=attach-menu"
+}
+Remove-Item -LiteralPath $workAttach -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_NATIVE_DUMP -ErrorAction SilentlyContinue
+Remove-Item Env:MOCK_REMASTER_DUMP -ErrorAction SilentlyContinue
+
+if ($failed -gt 0) {
+    Write-Host "$failed Start-RemasterBot smoke test(s) failed" -ForegroundColor Red
+    exit 1
+}
+Write-Host "All Start-RemasterBot smoke tests passed" -ForegroundColor Green
+exit 0
