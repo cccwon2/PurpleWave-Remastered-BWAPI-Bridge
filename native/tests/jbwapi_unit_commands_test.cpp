@@ -35,6 +35,33 @@ int main() {
         "train probe select+0x1f");
   }
 
+  // Train Interceptor: Select + TrainFighter 0x27 (NOT 0x1F + type 73).
+  // Live bug: Carriers over enemy with zero Interceptors after encoding 1f4900.
+  {
+    Cmd c;
+    c.type = UCT::Train;
+    c.unitIndex = 20;
+    c.extra = UT::Protoss_Interceptor;  // 73
+    c.unitType = UT::Protoss_Carrier;   // 72
+    auto b = encode_legacy(c);
+    expect(eq(b, {0x09, 1, 21, 0, 0x27}), "train interceptor → 0x27");
+    // Even if trainer unitType is missing/wrong, trained type alone decides.
+    c.unitType = -1;
+    auto b2 = encode_legacy(c);
+    expect(eq(b2, {0x09, 1, 21, 0, 0x27}), "train interceptor ignores missing unitType");
+  }
+
+  // Train Scarab: same TrainFighter opcode, no type payload.
+  {
+    Cmd c;
+    c.type = UCT::Train;
+    c.unitIndex = 7;
+    c.extra = UT::Protoss_Scarab;  // 85
+    c.unitType = UT::Protoss_Reaver;
+    auto b = encode_legacy(c);
+    expect(eq(b, {0x09, 1, 8, 0, 0x27}), "train scarab → 0x27");
+  }
+
   // Move: Select + 0x14 ground right-click (matches Pluto opening encode.h).
   // Not 0x15+Orders::Move — that stalled Live C pylon/natural probes.
   {

@@ -117,12 +117,14 @@ enum : int {
   Zerg_Creep_Colony = 143,
   Zerg_Nydus_Canal = 136,
   Protoss_Probe = 64,
-  Protoss_Carrier = 71,
-  Protoss_Reaver = 83,
   Protoss_Shuttle = 69,
-  Hero_Gantrithor = 73,
-  Hero_Warbringer = 84,
-  Hero_Yggdrasill = 170,
+  Protoss_Carrier = 72,       // not 71 (Arbiter)
+  Protoss_Interceptor = 73,
+  Hero_Warbringer = 81,
+  Hero_Gantrithor = 82,       // not 73 (Interceptor)
+  Protoss_Reaver = 83,
+  Protoss_Scarab = 85,
+  Hero_Yggdrasill = 57,       // Overlord hero; not a building id
   None = 228
 };
 }
@@ -561,8 +563,13 @@ inline std::vector<uint8_t> encode_legacy(const Cmd& c) {
                  || ut == UT::Zerg_Creep_Colony) {
         b.push_back(0x35);
         put16(b, trained);
-      } else if (ut == UT::Protoss_Carrier || ut == UT::Hero_Gantrithor
+      } else if (trained == UT::Protoss_Interceptor || trained == UT::Protoss_Scarab
+                 || ut == UT::Protoss_Carrier || ut == UT::Hero_Gantrithor
                  || ut == UT::Protoss_Reaver || ut == UT::Hero_Warbringer) {
+        // Remaster TrainFighter (0x27): no unit-type payload. Won's bridge.log
+        // showed 546× packet 1f4900 = Train 0x1F + le16 type 73 (Interceptor);
+        // generic Train is ignored for fighters — Carriers over enemy with
+        // zero Interceptors. Scarab same shape (0x1F + type 85 → 0x27).
         b.push_back(0x27);
       } else {
         b.push_back(0x1f);
