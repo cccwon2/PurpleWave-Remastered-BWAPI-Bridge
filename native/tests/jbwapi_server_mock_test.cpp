@@ -37,12 +37,40 @@ bool write_u8(HANDLE pipe, unsigned char b) {
   DWORD n = 0;
   return WriteFile(pipe, &b, 1, &n, nullptr) && n == 1;
 }
+
+// C++ BWAPI 4.4.0 Client.cpp: ReadFile/WriteFile sizeof(int)==4.
+// Connect tolerates a short first frame-ready message (server still 1-byte
+// pre-detect); subsequent frames use full 4-byte codes after auto-detect.
+bool read_i32_code(HANDLE pipe, int* out) {
+  int code = 0;
+  DWORD n = 0;
+  if (!ReadFile(pipe, &code, sizeof(code), &n, nullptr) || n == 0) return false;
+  *out = code;
+  return true;
+}
+bool write_i32_code(HANDLE pipe, int code) {
+  DWORD n = 0;
+  return WriteFile(pipe, &code, sizeof(code), &n, nullptr) && n == sizeof(code);
+}
+bool wait_i32_code(HANDLE pipe, int want, DWORD timeout_ms) {
+  const DWORD t0 = GetTickCount();
+  while (jbwapi_server::elapsed_ms(t0) < timeout_ms) {
+    int code = 0;
+    if (read_i32_code(pipe, &code) && code == want) return true;
+    Sleep(1);
+  }
+  return false;
+}
 }  // namespace
 
 int main() {
-  std::printf("MOCK jbwapi_server tests revision=%s pipe_code_bytes=%lu\n",
-      jbwapi_server::revision, static_cast<unsigned long>(jbwapi_server::pipe_code_bytes));
-  expect(jbwapi_server::pipe_code_bytes == 1, "JBWAPI-only wire uses 1-byte codes");
+  std::printf("MOCK jbwapi_server tests revision=%s default_pipe_code_bytes=%lu cpp=%lu\n",
+      jbwapi_server::revision,
+      static_cast<unsigned long>(jbwapi_server::default_pipe_code_bytes),
+      static_cast<unsigned long>(jbwapi_server::cpp_pipe_code_bytes));
+  expect(jbwapi_server::default_pipe_code_bytes == 1, "JBWAPI default wire is 1-byte");
+  expect(jbwapi_server::cpp_pipe_code_bytes == 4, "C++ BWAPIClient wire is 4-byte");
+  expect(jbwapi_server::pipe_code_bytes == 1, "back-compat alias stays 1-byte default");
   expect(sizeof(BWAPI::GameData) == 33017048ull, "ABI sizeof(GameData)==33017048");
   expect(BWAPI::CLIENT_VERSION == 10003, "CLIENT_VERSION 10003");
 
@@ -100,6 +128,8 @@ int main() {
   server.service_menu(log);  // accept + write 2 + wait 1
   handshake.join();
   expect(client_acked.load(), "MOCK JBWAPI 1-byte ACK received by server");
+  expect(server.pipe_code_detected(), "1-byte ACK locked pipe wire size");
+  expect(server.pipe_code_bytes() == 1, "detected JBWAPI 1-byte wire");
   expect(server.game_data()->commandCount == 0 && server.game_data()->unitCommandCount == 0,
       "menu path: commands ignored/cleared after ACK (out-of-game never applies)");
 
@@ -245,6 +275,9 @@ int main() {
 
   if (client != INVALID_HANDLE_VALUE) CloseHandle(client);
   server.disconnect_client(log, "mock_done");
+  expect(!server.pipe_code_detected(), "disconnect resets pipe_code_detected");
+  expect(server.pipe_code_bytes() == jbwapi_server::default_pipe_code_bytes,
+      "disconnect resets pipe_code_bytes to JBWAPI default");
   server.stop();
   expect(!server.running(), "server.stop");
   expect(server.game_data() == nullptr, "unmapped after stop");
@@ -253,6 +286,77 @@ int main() {
   jbwapi_server::Server server2;
   expect(server2.start(cfg, log), "restart after clean stop");
   server2.stop();
+
+  // --- MOCK C++ BWAPIClient / bwapi-dll-host handshake (4-byte) ---
+  // Mirrors Client.cpp: first frame-ready may be 1-byte (short read into int);
+  // client ACK is always sizeof(int)==4; after detect, server speaks 4-byte.
+  jbwapi_server::Server cpp_server;
+  expect(cpp_server.start(cfg, log), "cpp server.start");
+  cpp_server.game_data()->client_version = BWAPI::CLIENT_VERSION;
+  cpp_server.game_data()->isInGame = false;
+  cpp_server.game_data()->frameCount = 0;
+  expect(cpp_server.pipe_code_bytes() == 1, "cpp session starts at 1-byte default");
+  expect(!cpp_server.pipe_code_detected(), "cpp session undetected before ACK");
+
+  HANDLE cpp_client = open_pipe(cpp_server.server_pid());
+  expect(cpp_client != INVALID_HANDLE_VALUE, "cpp client CreateFile pipe");
+
+  std::atomic<bool> cpp_menu_acked{false};
+  std::atomic<bool> cpp_match_acked{false};
+  std::atomic<bool> cpp_second_ready_was_4{false};
+  int cpp_apply = 0;
+  cpp_server.set_client_ingress_handler(
+      [](BWAPI::GameData*, FILE*, void* user) { *static_cast<int*>(user) += 1; }, &cpp_apply);
+
+  std::thread cpp_thread([&]() {
+    if (cpp_client == INVALID_HANDLE_VALUE) return;
+    // Connect/menu: Client.cpp reads sizeof(int) until code==2 (short 1-byte OK).
+    if (!wait_i32_code(cpp_client, 2, 2000)) return;
+    cpp_menu_acked = write_i32_code(cpp_client, 1);
+
+    // Match frame: after detect, server must write a full 4-byte frame-ready.
+    int ready = 0;
+    DWORD n = 0;
+    const DWORD t_match = GetTickCount();
+    while (jbwapi_server::elapsed_ms(t_match) < 2000) {
+      ready = 0;
+      n = 0;
+      if (ReadFile(cpp_client, &ready, sizeof(ready), &n, nullptr) && n > 0 && ready == 2) {
+        cpp_second_ready_was_4 = (n == sizeof(int));
+        break;
+      }
+      Sleep(1);
+    }
+    if (cpp_server.game_data()) {
+      cpp_server.game_data()->commandCount = 2;
+      cpp_server.game_data()->unitCommandCount = 1;
+    }
+    cpp_match_acked = write_i32_code(cpp_client, 1);
+  });
+
+  cpp_server.service_menu(log);  // accept + 1-byte ready + detect 4-byte ACK
+  expect(cpp_server.connected(), "cpp client accepted");
+  expect(cpp_server.pipe_code_detected(), "4-byte ACK locked pipe wire size");
+  expect(cpp_server.pipe_code_bytes() == 4, "detected C++ BWAPIClient 4-byte wire");
+
+  cpp_server.game_data()->isInGame = true;
+  cpp_server.game_data()->frameCount = 7;
+  cpp_server.game_data()->commandCount = 0;
+  cpp_server.game_data()->unitCommandCount = 0;
+  const bool cpp_published = cpp_server.publish_frame(log);
+  cpp_thread.join();
+  expect(cpp_menu_acked.load(), "MOCK C++ 4-byte menu ACK");
+  expect(cpp_match_acked.load(), "MOCK C++ 4-byte match ACK");
+  expect(cpp_second_ready_was_4.load(), "post-detect frame-ready is 4-byte message");
+  expect(cpp_published, "MOCK publish_frame success with 4-byte client");
+  expect(cpp_apply == 1, "4-byte match path invoked ingress handler");
+  expect(cpp_server.game_data()->commandCount == 0, "4-byte path cleared ingress");
+  std::printf("OK MOCK C++ BWAPIClient 4-byte handshake + frame sync\n");
+
+  if (cpp_client != INVALID_HANDLE_VALUE) CloseHandle(cpp_client);
+  cpp_server.disconnect_client(log, "cpp_mock_done");
+  expect(!cpp_server.pipe_code_detected(), "cpp disconnect resets detection");
+  cpp_server.stop();
 
   if (log) fclose(log);
   std::printf("MOCK summary failures=%d\n", failures);
