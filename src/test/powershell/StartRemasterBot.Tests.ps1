@@ -176,6 +176,7 @@ Remove-Item Env:MOCK_NATIVE_EXE_DUMP -ErrorAction SilentlyContinue
 # --- Comma-joined -JavaArgs (GUI -File form) split into individual java ArgumentList entries ---
 # Java path uses ProcessStartInfo.ArgumentList against FileName=java. On Windows a .cmd mock
 # does not reliably see ArgumentList in %*, so build a tiny .exe mock there; elsewhere use .sh.
+# Log each argv on its own Arg[i]= line so a space-joined single ArgumentList entry is detectable.
 $workJarComma = New-TempDir
 $dumpJavaComma = Join-Path $workJarComma "java-argv-dump.txt"
 $fakeJar = Join-Path $workJarComma "fake.jar"
@@ -188,6 +189,7 @@ if ($IsWindows) {
     @'
 using System;
 using System.IO;
+using System.Text;
 public static class MockJavaDump {
     public static int Main(string[] args) {
         string dump = Environment.GetEnvironmentVariable("MOCK_JAVA_ARGV_DUMP");
@@ -195,7 +197,12 @@ public static class MockJavaDump {
             Console.Error.WriteLine("mock-java.exe requires MOCK_JAVA_ARGV_DUMP");
             return 2;
         }
-        File.WriteAllText(dump, "Args=" + string.Join(" ", args) + Environment.NewLine);
+        var sb = new StringBuilder();
+        sb.Append("Count=").Append(args.Length).AppendLine();
+        for (int i = 0; i < args.Length; i++) {
+            sb.Append("Arg[").Append(i).Append("]=").Append(args[i]).AppendLine();
+        }
+        File.WriteAllText(dump, sb.ToString());
         return 0;
     }
 }
@@ -228,7 +235,14 @@ if [[ -z "$dump" ]]; then
   echo "mock-java.sh requires MOCK_JAVA_ARGV_DUMP" >&2
   exit 2
 fi
-printf 'Args=%s\n' "$*" >>"$dump"
+{
+  printf 'Count=%s\n' "$#"
+  i=0
+  for a in "$@"; do
+    printf 'Arg[%s]=%s\n' "$i" "$a"
+    i=$((i + 1))
+  done
+} >"$dump"
 exit 0
 '@ | Set-Content -LiteralPath $mockJava -Encoding utf8
     try { & chmod +x $mockJava 2>$null } catch { }
@@ -258,13 +272,15 @@ else {
     if (Test-Path -LiteralPath $dumpJavaComma) {
         $javaCommaDump = Get-Content -LiteralPath $dumpJavaComma -Raw
         # Dump content on failure helps Windows CI diagnosis.
-        if ($javaCommaDump -notmatch '(?m)^Args=-Xmx512m ') {
+        if ($javaCommaDump -notmatch '(?m)^Arg\[\d+\]=-Xmx512m$') {
             Write-Host "JavaArgs dump content:`n$javaCommaDump" -ForegroundColor Yellow
         }
-        Assert-True ($javaCommaDump -match '(?m)^Args=-Xmx512m ') `
-            "Comma JavaArgs split yields -Xmx512m"
-        Assert-True ($javaCommaDump -match ' -Dfoo=bar ') `
-            "Comma JavaArgs split yields -Dfoo=bar"
+        Assert-True ($javaCommaDump -match '(?m)^Arg\[\d+\]=-Xmx512m$') `
+            "Comma JavaArgs yields separate -Xmx512m ArgumentList entry"
+        Assert-True ($javaCommaDump -match '(?m)^Arg\[\d+\]=-Dfoo=bar$') `
+            "Comma JavaArgs yields separate -Dfoo=bar ArgumentList entry"
+        Assert-True ($javaCommaDump -notmatch '(?m)^Arg\[\d+\]=-Xmx512m -Dfoo=bar$') `
+            "Comma JavaArgs not collapsed into one space-joined ArgumentList entry"
         Assert-True ($javaCommaDump -notmatch '-Xmx512m,-Dfoo=bar') `
             "Comma JavaArgs not passed as single -Xmx512m,-Dfoo=bar token"
     }

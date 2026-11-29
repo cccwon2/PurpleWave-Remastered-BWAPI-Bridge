@@ -158,7 +158,7 @@ function Expand-CommaJoinedArgList {
             }
         }
     }
-    return , $out.ToArray()
+    return $out.ToArray()
 }
 
 function Resolve-JavaPath {
