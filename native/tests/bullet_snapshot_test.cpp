@@ -198,6 +198,16 @@ static void test_data_scan_match_helpers() {
   expect(!hit.firing_unit_hit, "no firing");
   expect_eq(hit.source_offset, 0x5C, "first active in window");
 
+  // Regression: n==128 used to early-return (required n>=148); must still match @+0x64.
+  std::uint8_t node128[128]{};
+  for (int i = 0; i < 4; ++i) {
+    node128[0x64 + i] = static_cast<std::uint8_t>((firing >> (8 * i)) & 0xff);
+  }
+  hit = bullets_diag::scan_node_unit_ptrs(node128, sizeof(node128), firing_set, 1, units, 2);
+  expect(hit.firing_unit_hit, "n==128 firing hit");
+  expect_eq(hit.source_offset, 0x64, "n==128 source offs");
+  expect(hit.matched == firing, "n==128 matched firing");
+
   // Head in active_units → exclude via ptr_in_set.
   expect(bullets_diag::ptr_in_set(firing, units, 2), "head in active");
   expect(!bullets_diag::ptr_in_set(0x9999u, units, 2), "head not active");
@@ -207,7 +217,7 @@ static void test_data_scan_match_helpers() {
          "firing ranks above long non-firing");
   expect_eq(bullets_diag::k_max_data_scans, 5, "max 5 data scans");
   expect_eq(bullets_diag::k_data_scan_cooldown_frames, 24, "24-frame cooldown");
-  expect_eq(static_cast<int>(bullets_diag::k_node_hex_bytes), 128, "128-byte hex");
+  expect_eq(static_cast<int>(bullets_diag::k_node_scan_bytes), 160, "160-byte node scan");
 }
 
 int main() {
