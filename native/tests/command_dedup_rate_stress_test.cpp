@@ -27,7 +27,9 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.window_frames = 48;
+    dedup.combat_window_frames = 48;  // Move uses combat dedup window
     dedup.hot_rate_limit_frames = 0;  // isolate fingerprint dedup
+    dedup.combat_hot_rate_limit_frames = 0;
     constexpr int kN = 500;
     std::vector<Cmd> cmds(static_cast<size_t>(kN));
     for (int i = 0; i < kN; ++i) {
@@ -47,7 +49,9 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.window_frames = 48;
+    dedup.combat_window_frames = 48;  // RC_Position uses combat dedup window
     dedup.hot_rate_limit_frames = 0;
+    dedup.combat_hot_rate_limit_frames = 0;
     Cmd c;
     c.type = UCT::Right_Click_Position;
     c.unitIndex = 3;
@@ -68,7 +72,9 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.window_frames = 12;
+    dedup.combat_window_frames = 12;  // Move uses combat dedup window
     dedup.hot_rate_limit_frames = 0;
+    dedup.combat_hot_rate_limit_frames = 0;
     Cmd c;
     c.type = UCT::Move;
     c.unitIndex = 1;
@@ -84,47 +90,51 @@ int main() {
            "dedup window edge re-admit at dt==window");
   }
 
-  // ---- hot_rate_limit_frames: retarget still blocked until interval elapses ----
+  // ---- macro hot_rate_limit_frames (Gather): retarget blocked until 24f ----
   {
     CommandDeduper dedup;
     dedup.window_frames = 48;
     dedup.hot_rate_limit_frames = 24;
     Cmd a;
-    a.type = UCT::Move;
+    a.type = UCT::Gather;
     a.unitIndex = 5;
+    a.targetIndex = 90;
     a.x = 0;
     a.y = 0;
     std::vector<uint8_t> out;
     auto r1 = encode_batch(&a, 1, out, &dedup, 5000);
-    expect(r1.encoded == 1 && r1.rate_limited == 0, "rate-limit first admit");
+    expect(r1.encoded == 1 && r1.rate_limited == 0, "macro rate-limit first admit");
 
     int blocked = 0;
     int leaked = 0;
     for (int dt = 1; dt < 24; ++dt) {
       Cmd b = a;
-      b.x = dt * 64;  // new tile → new fingerprint (bypasses dedup)
+      b.targetIndex = 90 + dt;  // new target → new fingerprint (bypasses dedup)
+      b.x = dt * 64;
       b.y = 0;
       out.clear();
       auto r = encode_batch(&b, 1, out, &dedup, 5000 + dt);
       blocked += r.rate_limited;
       if (!(r.encoded == 0 && r.rate_limited == 1 && r.deduped == 0)) ++leaked;
     }
-    expect(blocked == 23 && leaked == 0, "23 frames rate-limited before edge");
+    expect(blocked == 23 && leaked == 0, "23 frames macro rate-limited before edge");
 
     Cmd edge = a;
+    edge.targetIndex = 200;
     edge.x = 64 * 30;
     edge.y = 0;
     out.clear();
     auto r_edge = encode_batch(&edge, 1, out, &dedup, 5000 + 24);
     expect(r_edge.encoded == 1 && r_edge.rate_limited == 0,
-           "hot rate-limit edge re-admit at dt==24");
+           "macro hot rate-limit edge re-admit at dt==24");
   }
 
-  // ---- Count rate_limited across a burst of hot cmds (different tiles) ----
+  // ---- Count combat rate_limited across a burst of Move retargets ----
   {
     CommandDeduper dedup;
     dedup.window_frames = 48;
     dedup.hot_rate_limit_frames = 24;
+    dedup.combat_hot_rate_limit_frames = 2;
     Cmd base;
     base.type = UCT::Attack_Move;
     base.unitIndex = 11;
@@ -143,11 +153,9 @@ int main() {
       rate_limited += r.rate_limited;
       encoded += r.encoded;
     }
-    // First already at 100; frames 101.. until 100+24=124 blocked → 23, then
-    // admits every 24 frames among remaining. Exact: from frame 101 to 300
-    // (200 iters), admits when dt from last_hot >= 24.
-    expect(rate_limited > 150 && encoded >= 7 && encoded <= 10,
-           "200 hot retargets: most rate_limited, few admits");
+    // Combat hot=2: admits roughly every 2 frames among 200 iters.
+    expect(rate_limited > 80 && encoded >= 90 && encoded <= 110,
+           "200 combat retargets: ~half rate_limited under combat_hot=2");
     expect(rate_limited + encoded == 200, "every hot cmd counted encoded or rate_limited");
   }
 
@@ -226,9 +234,12 @@ int main() {
   {
     expect(kDefaultDedupFrames == 48, "default dedup window 48");
     expect(kDefaultHotRateLimitFrames == 24, "default hot_rate_limit_frames 24");
+    expect(kDefaultCombatDedupFrames == 6, "default combat dedup 6");
+    expect(kDefaultCombatHotRateLimitFrames == 2, "default combat hot 2");
     CommandDeduper d;
-    expect(d.window_frames == 48 && d.hot_rate_limit_frames == 24,
-           "CommandDeduper defaults 48/24");
+    expect(d.window_frames == 48 && d.hot_rate_limit_frames == 24
+               && d.combat_window_frames == 6 && d.combat_hot_rate_limit_frames == 2,
+           "CommandDeduper defaults 48/24 + combat 6/2");
   }
 
   if (failures) {

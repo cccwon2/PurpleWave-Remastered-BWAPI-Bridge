@@ -343,11 +343,13 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
           "\"ingress\":%d,\"encoded\":%d,\"rejected\":%d,\"unsupported\":%d,"
           "\"packets_submitted\":%u,\"translate_rejects\":%u,\"coords_patched\":%u,"
           "\"sentinel_filtered\":%d,\"deduped\":%d,\"rate_limited\":%d,"
-          "\"select_groups\":%d,\"dedup_window\":%d,\"hot_rate_limit\":%d}\n",
+          "\"select_groups\":%d,\"dedup_window\":%d,\"hot_rate_limit\":%d,"
+          "\"combat_dedup_window\":%d,\"combat_hot_rate_limit\":%d}\n",
           jbwapi_server::revision, d->frameCount, d->unitCommandCount,
           enc.encoded, enc.rejected, enc.unsupported, submitted, translate_rejects, coords_patched,
           enc.sentinel_filtered, enc.deduped, enc.rate_limited, enc.select_groups,
-          command_deduper.window_frames, command_deduper.hot_rate_limit_frames);
+          command_deduper.window_frames, command_deduper.hot_rate_limit_frames,
+          command_deduper.combat_window_frames, command_deduper.combat_hot_rate_limit_frames);
       std::fflush(log);
       maybe_rotate_log();
     }
@@ -535,8 +537,14 @@ DWORD WINAPI initialize(void*) {
       jbwapi_cmds::kDefaultDedupFrames, ini.c_str());
   const int hot_rate = GetPrivateProfileIntW(L"pluto", L"hot_rate_limit_frames",
       jbwapi_cmds::kDefaultHotRateLimitFrames, ini.c_str());
+  const int combat_dedup = GetPrivateProfileIntW(L"pluto", L"combat_dedup_window_frames",
+      jbwapi_cmds::kDefaultCombatDedupFrames, ini.c_str());
+  const int combat_hot = GetPrivateProfileIntW(L"pluto", L"combat_hot_rate_limit_frames",
+      jbwapi_cmds::kDefaultCombatHotRateLimitFrames, ini.c_str());
   command_deduper.window_frames = dedup_frames < 0 ? 0 : dedup_frames;
   command_deduper.hot_rate_limit_frames = hot_rate < 0 ? 0 : hot_rate;
+  command_deduper.combat_window_frames = combat_dedup < 0 ? 0 : combat_dedup;
+  command_deduper.combat_hot_rate_limit_frames = combat_hot < 0 ? 0 : combat_hot;
 
   log_directory = directory;
   log_path = directory / "bridge.log";
@@ -547,10 +555,12 @@ DWORD WINAPI initialize(void*) {
       "{\"stage\":\"initializing\",\"pid\":%lu,\"mode\":\"jbwapi_server\",\"revision\":\"%s\","
       "\"extract\":\"standalone_native\",\"log_verbosity\":%d,\"log_max_kb\":%d,"
       "\"dedup_window_frames\":%d,\"hot_rate_limit_frames\":%d,"
+      "\"combat_dedup_window_frames\":%d,\"combat_hot_rate_limit_frames\":%d,"
       "\"allow_multiplayer\":%s,\"allow_team\":%s,"
       "\"isattackframe_diag\":%s}\n",
       GetCurrentProcessId(), jbwapi_server::revision, log_verbosity,
       log_max_kb, command_deduper.window_frames, command_deduper.hot_rate_limit_frames,
+      command_deduper.combat_window_frames, command_deduper.combat_hot_rate_limit_frames,
       allow_multiplayer ? "true" : "false", allow_team ? "true" : "false",
       isattackframe_diag::enabled() ? "true" : "false");
   std::fflush(log_file);

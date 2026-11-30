@@ -141,6 +141,12 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(command-dedup-rate-stress-test)
   add_test(NAME command-dedup-rate-stress COMMAND command-dedup-rate-stress-test)
 
+  # Combat micro short windows: Move→Attack_Unit→Move not dropped at 4–8f.
+  add_executable(combat-micro-rate-window-test tests/combat_micro_rate_window_test.cpp)
+  target_include_directories(combat-micro-rate-window-test PRIVATE "${SRC}")
+  jbwapi_msvc_warnings(combat-micro-rate-window-test)
+  add_test(NAME combat-micro-rate-window COMMAND combat-micro-rate-window-test)
+
   # Deterministic fuzz seed=1337, 10k random UnitCommands through encode+translate.
   add_executable(unit-command-fuzz-test tests/unit_command_fuzz_test.cpp)
   target_include_directories(unit-command-fuzz-test PRIVATE "${SRC}")
