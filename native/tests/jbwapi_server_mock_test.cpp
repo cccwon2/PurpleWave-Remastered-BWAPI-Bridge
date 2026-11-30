@@ -315,9 +315,10 @@ int main() {
   // --- In-game late connect two-round: handshake then MatchStart ---
   // Mid-match attach must NOT put MatchStart on the first publish (Client::connect
   // would consume it and clear needs → next frame at 3s without onStart).
-  server.game_data()->isInGame = true;
-  server.game_data()->frameCount = 80;
-  server.game_data()->eventCount = 0;
+  // After DisconnectNamedPipe, arm PIPE_NOWAIT accept (first ConnectNamedPipe =
+  // "available") before CreateFile — same as rematch path above.
+  server.prepare_rematch(log);
+  expect(!server.connected(), "late-connect prepare_rematch does not phantom-connect");
   client = open_pipe(server.server_pid());
   expect(client != INVALID_HANDLE_VALUE, "late-connect client CreateFile pipe");
   std::atomic<bool> late_r1_acked{false};
@@ -350,6 +351,9 @@ int main() {
          "round1 handshake gate");
   expect(!server.ready_for_late_match_start(80), "round1 not ready_for MatchStart");
 
+  // Mid-match state for round 1/2 publishes (prepare_rematch left isInGame=false).
+  server.game_data()->isInGame = true;
+  server.game_data()->frameCount = 80;
   // Round 1 publish: no MatchStart events — handshake only; needs stays true.
   server.game_data()->eventCount = 0;
   server.game_data()->unitCommandCount = 0;
