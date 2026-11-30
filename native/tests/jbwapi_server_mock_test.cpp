@@ -258,20 +258,36 @@ int main() {
     }
     rematch_match_acked = write_u8(client, 1);
   });
-  server.prepare_rematch(log);
+  // Menu path before rematch_prepare: accept + handshake while OOG.
+  expect(jbwapi_late_connect::should_service_menu_on_tick(
+             /*is_frame_tick=*/false, /*connected=*/false, /*oog_or_ended=*/true),
+         "disconnected OOG non-frame tick should service menu");
   server.service_menu(log);  // accept while out of game + menu frame
   expect(server.connected(), "rematch client accepted on service_menu");
+  expect(server.pipe_code_detected(), "menu ACK detects pipe wire size");
   expect(server.client_needs_match_start(), "new rematch client needs MatchStart");
-  expect(jbwapi_late_connect::should_reissue_match_start(server.client_needs_match_start(), 50),
-      "late-connect gate true when last_frame>=0");
-  expect(!jbwapi_late_connect::should_reissue_match_start(server.client_needs_match_start(), -1),
+  // prepare_rematch after menu handshake must report connected=true.
+  server.prepare_rematch(log);
+  expect(server.connected(), "rematch_prepare keeps connected after menu handshake");
+  expect(server.client_needs_match_start(), "needs MatchStart survives rematch_prepare");
+  // Menu already detected pipe → round-2 gate (ready_for) is true mid-match.
+  expect(server.ready_for_late_match_start(50),
+      "menu-detected client ready_for late MatchStart when last_frame>=0");
+  expect(!server.ready_for_late_match_start(-1),
+      "early-connect ready_for false when last_frame<0");
+  expect(jbwapi_late_connect::should_reissue_match_start(
+             server.client_needs_match_start(), server.pipe_code_detected(), 50),
+      "late-connect gate true when detected + last_frame>=0");
+  expect(!jbwapi_late_connect::should_reissue_match_start(
+             server.client_needs_match_start(), server.pipe_code_detected(), -1),
       "early-connect gate false when last_frame<0");
-  // Menu must not burn first_frame pending while MatchStart is still owed.
+  // Menu must not burn first_frame pending while MatchStart is still owed;
+  // even after pipe_code_detected consumed the menu ACK, MatchStart keeps 30s.
   expect(jbwapi_late_connect::select_frame_done_wait_ms(
-             /*first_pending=*/true, /*has_ms=*/true, /*needs=*/true,
+             /*first_pending=*/false, /*has_ms=*/true, /*needs=*/true,
              jbwapi_server::default_client_wait_ms, jbwapi_server::first_frame_wait_ms) ==
              jbwapi_server::first_frame_wait_ms,
-         "late MatchStart frame selects first_frame_wait_ms");
+         "late MatchStart frame selects first_frame_wait_ms after detect");
   server.game_data()->isInGame = true;
   server.game_data()->frameCount = 1;
   server.game_data()->eventCount = 1;
@@ -295,6 +311,81 @@ int main() {
   expect(!server.pipe_code_detected(), "disconnect resets pipe_code_detected");
   expect(server.pipe_code_bytes() == jbwapi_server::default_pipe_code_bytes,
       "disconnect resets pipe_code_bytes to JBWAPI default");
+
+  // --- In-game late connect two-round: handshake then MatchStart ---
+  // Mid-match attach must NOT put MatchStart on the first publish (Client::connect
+  // would consume it and clear needs → next frame at 3s without onStart).
+  // After DisconnectNamedPipe, arm PIPE_NOWAIT accept (first ConnectNamedPipe =
+  // "available") before CreateFile — same as rematch path above.
+  server.prepare_rematch(log);
+  expect(!server.connected(), "late-connect prepare_rematch does not phantom-connect");
+  client = open_pipe(server.server_pid());
+  expect(client != INVALID_HANDLE_VALUE, "late-connect client CreateFile pipe");
+  std::atomic<bool> late_r1_acked{false};
+  std::atomic<bool> late_r2_acked{false};
+  std::thread late_client([&]() {
+    if (client == INVALID_HANDLE_VALUE) return;
+    unsigned char code = 0;
+    const DWORD t1 = GetTickCount();
+    while (jbwapi_server::elapsed_ms(t1) < 2000) {
+      if (read_u8(client, &code) && code == 2) break;
+      Sleep(1);
+    }
+    late_r1_acked = write_u8(client, 1);
+    const DWORD t2 = GetTickCount();
+    while (jbwapi_server::elapsed_ms(t2) < 2000) {
+      if (read_u8(client, &code) && code == 2) break;
+      Sleep(1);
+    }
+    late_r2_acked = write_u8(client, 1);
+  });
+
+  // Accept only (publish early-return path when !connected).
+  expect(!server.connected(), "pre-late-connect disconnected");
+  expect(server.publish_frame(log), "accept-only publish returns true");
+  expect(server.connected(), "late client accepted inside publish");
+  expect(server.client_needs_match_start(), "needs MatchStart after accept");
+  expect(!server.pipe_code_detected(), "round1: pipe not detected yet");
+  expect(jbwapi_late_connect::is_late_connect_handshake_round(
+             server.client_needs_match_start(), server.pipe_code_detected(), 80),
+         "round1 handshake gate");
+  expect(!server.ready_for_late_match_start(80), "round1 not ready_for MatchStart");
+
+  // Mid-match state for round 1/2 publishes (prepare_rematch left isInGame=false).
+  server.game_data()->isInGame = true;
+  server.game_data()->frameCount = 80;
+  // Round 1 publish: no MatchStart events — handshake only; needs stays true.
+  server.game_data()->eventCount = 0;
+  server.game_data()->unitCommandCount = 0;
+  server.game_data()->commandCount = 0;
+  const bool late_r1 = server.publish_frame(log);
+  expect(late_r1, "round1 handshake publish success");
+  expect(server.pipe_code_detected(), "round1 ACK detects pipe wire size");
+  expect(server.client_needs_match_start(),
+         "round1 must keep client_needs_match_start (no MatchStart on frame)");
+  expect(server.ready_for_late_match_start(80), "round2 ready after handshake");
+  expect(jbwapi_late_connect::select_frame_done_wait_ms(
+             /*first_pending=*/false, /*has_ms=*/true, /*needs=*/true,
+             jbwapi_server::default_client_wait_ms, jbwapi_server::first_frame_wait_ms) ==
+             jbwapi_server::first_frame_wait_ms,
+         "round2 MatchStart selects first_frame_wait_ms");
+
+  // Round 2: MatchStart + 30s budget semantics; clears needs on ACK.
+  server.game_data()->eventCount = 1;
+  server.game_data()->events[0].type = BWAPI::EventType::MatchStart;
+  server.game_data()->events[0].v1 = 0;
+  server.game_data()->events[0].v2 = 0;
+  const bool late_r2 = server.publish_frame(log);
+  late_client.join();
+  expect(late_r1_acked.load(), "late-connect round1 ACK");
+  expect(late_r2_acked.load(), "late-connect round2 ACK");
+  expect(late_r2, "round2 MatchStart publish success");
+  expect(!server.client_needs_match_start(), "round2 MatchStart ACK clears needs");
+  expect(!server.ready_for_late_match_start(80), "post-MatchStart not ready_for");
+  std::printf("OK MOCK in-game late-connect two-round handshake then MatchStart\n");
+
+  if (client != INVALID_HANDLE_VALUE) CloseHandle(client);
+  server.disconnect_client(log, "late_connect_done");
   server.stop();
   expect(!server.running(), "server.stop");
   expect(server.game_data() == nullptr, "unmapped after stop");

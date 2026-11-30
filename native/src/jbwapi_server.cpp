@@ -582,8 +582,9 @@ bool Server::publish_frame(FILE* log) {
     return false;
   }
   // BWEM / onStart can exceed default_client_wait_ms on MatchStart (including
-  // late rematch reissue at frame>0) or the first ACK after connect; later
-  // frames keep the configured (default 3s) deadline.
+  // late rematch reissue round 2) or the first ACK after connect; later frames
+  // keep the configured (default 3s) deadline. Round-1 late-connect handshake
+  // must not carry MatchStart — clearing needs here would leave round 2 at 3s.
   const bool has_match_start = frame_has_match_start();
   const DWORD wait_ms =
       frame_done_wait_ms(first_frame_done_pending_, has_match_start, client_needs_match_start_);
@@ -592,7 +593,8 @@ bool Server::publish_frame(FILE* log) {
     disconnect_client(log, "frame_done_timeout_or_drop");
     return false;
   }
-  // Client has now received MatchStart (or was already past it on this frame).
+  // Clear needs only when this frame carried MatchStart (round 2 / natural
+  // first). Handshake-only frames keep client_needs_match_start_ true.
   if (has_match_start) client_needs_match_start_ = false;
   // Observe-only: rate-limited endgame stall fields for Analyze-EndgameStall.ps1.
   // Must not alter ingress, GameData control fields, or apply/clear ordering.
@@ -638,14 +640,17 @@ void Server::note_match_end(bool winner, FILE* log) {
 
 void Server::prepare_rematch(FILE* log) {
   if (!running_) return;
-  // Disconnected: clear stale in-game flags so Client.connect / pre-game wait
-  // does not see a leftover MatchStart frame from the previous game.
-  if (!connected_ && data_) {
+  // Always leave out-of-game before accept/handshake so service_menu does not
+  // early-return on a stale isInGame=true from the previous match.
+  if (data_) {
     data_->isInGame = false;
     data_->eventCount = 0;
   }
   update_keepalive();
-  if (!connected_) check_for_connections(log);
+  // Last-chance accept + menu_frame_done when post-match menu ticks never
+  // connected the client. If already connected, skip another exchange so the
+  // next pipe frame the client sees is MatchStart (not a duplicate menu ACK).
+  if (!connected_) service_menu(log);
   if (log) {
     std::fprintf(log,
         "{\"stage\":\"jbwapi_rematch_prepare\",\"revision\":\"%s\",\"connected\":%s,"
