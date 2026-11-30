@@ -64,7 +64,7 @@ StarCraft: Remastered
 |---|---|---|---|---|
 | **Stardust** | C++ (4바이트) | 4연속 리매치 및 18분 PvP 장기전 (`frame 25,800+`) | 130,648+ 패킷 (`ingress ~150~200/초`), 단단한 기본기·정석 매크로 운영형 | `rejected=0`, `unsupported=0`, `bullets` 정상 |
 | **PurpleWave** | Java (1바이트) | 6연속 리매치 및 16.8분 PvT 장기전 (`frame 24,186`) | 단일 경기 186,118 패킷 (합산 22만+, 피크 `ingress 487/초`), 고빈도 마이크로·다양한 빌드 | `rejected=0`, `unsupported=0`, `bullets` 정상 |
-| **BananaBrain** | C++ (4바이트) | 리매치 재연결 및 13.1분 PvZ 경기 (`frame 18,934`) | 46,350 패킷, 평상시 절제된 명령·교전 시 집중 급증하는 실속형 | `rejected=0`, `unsupported=0`, `bullets` 정상 |
+| **BananaBrain** | C++ (4바이트) | 4연속 리매치 및 16.4분 PvT 장기전 (`frame 23,571`) | 합산 96,518 패킷 (피크 `ingress 433/초`), 평상시 절제된 명령·교전 시 집중 급증하는 실속형 | `rejected=0`, `unsupported=0`, `bullets` 정상 |
 
 ## 2. PurpleWave AI 및 BWAPI 봇 연결
 
