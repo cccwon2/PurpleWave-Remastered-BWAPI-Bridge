@@ -501,10 +501,11 @@ void Snapshot::update_bullets() {
   // never invent a pool VA. Clear every frame so stale shared-memory bullets
   // cannot linger. Mapping helper: bullet_snapshot.h (offline tests).
   bullet_snapshot::clear_all(data->bullets);
-  // Optional discovery dump: PLUTO_DIAG_BULLETS=1 → bridge.log (~1s, zero cost unset).
+  // Optional discovery dump: PLUTO_DIAG_BULLETS=1 → bridge.log (zero cost unset).
   if (bullets_diag::enabled()) {
-    // Anchor scan on the verified first_active_unit *slot* address only.
-    bullets_diag::maybe_dump(data->frameCount,
-                             static_cast<std::uint32_t>(scr::addr(0x10436a4u)));
+    const auto unit_slot = static_cast<std::uint32_t>(scr::addr(0x10436a4u));
+    // Full .data scan first (uses attack notes); then ±slot dump (clears notes).
+    bullets_diag::maybe_data_scan(data->frameCount, unit_slot);
+    bullets_diag::maybe_dump(data->frameCount, unit_slot);
   }
 }
