@@ -240,8 +240,13 @@ constexpr size_t selection_flash_timer = 15;
 constexpr size_t index = 16;
 constexpr size_t width = 18;
 constexpr size_t height = 19;
+// Bytes [20, 40) are SCR-specific and not broken out. Classic 1.16.1 packs
+// position @0x14 and pImagePrimary/mainGraphic @0x18 here; those names are
+// intentionally absent — do not invent SCR offsets for isAttackFrame wiring.
 constexpr size_t version_specific = 20;
 }
+// No layout::Image / CImage::anim: SCR 13515 primary-image + iscript anim
+// offsets are not verified in this tree (EUD "Primary Image" is SCR-unsupported).
 namespace Player {
 constexpr size_t size = 36;
 constexpr size_t id = 0;

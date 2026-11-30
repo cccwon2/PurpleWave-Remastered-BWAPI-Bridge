@@ -157,4 +157,47 @@ inline void fill_bullet_data(BWAPI::BulletData& out, int id, const CBulletView& 
   }
 }
 
+// BW / OpenBW iscript animation ids (CImage::anim / iscript_state.animation).
+// Used for BWAPI-style isAttackFrame once SCR CSprite::mainGraphic + CImage::anim
+// offsets are documented in scr_layout.h (they are not present for 13515 yet).
+namespace IscriptAnim {
+enum : std::uint8_t {
+  Init = 0x00,
+  Death = 0x01,
+  GndAttkInit = 0x02,
+  AirAttkInit = 0x03,
+  Unused1 = 0x04,
+  GndAttkRpt = 0x05,
+  AirAttkRpt = 0x06,
+  CastSpell = 0x07,
+  GndAttkToIdle = 0x08,
+  AirAttkToIdle = 0x09,
+  Unused2 = 0x0A,
+  Walking = 0x0B,
+  WalkingToIdle = 0x0C,
+};
+}  // namespace IscriptAnim
+
+// Pure judgment: attack-animation frames where issuing Move cancels the swing.
+// Matches OpenBW / classic iscript attack states (Init + Rpt for ground and air).
+inline bool is_attack_frame_anim(std::uint8_t anim) {
+  switch (anim) {
+    case IscriptAnim::GndAttkInit:
+    case IscriptAnim::GndAttkRpt:
+    case IscriptAnim::AirAttkInit:
+    case IscriptAnim::AirAttkRpt:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// When a primary-image anim byte is available, prefer it; otherwise fall back to
+// the one-frame cooldown-rise proxy (current Snapshot::update_unit behavior).
+inline bool compute_is_attack_frame(bool starting_attack, bool have_primary_anim,
+                                    std::uint8_t primary_anim) {
+  if (have_primary_anim) return is_attack_frame_anim(primary_anim);
+  return starting_attack;
+}
+
 }  // namespace snapshot_convert

@@ -189,6 +189,64 @@ static void test_client_struct_field_presence() {
   expect(b.exists, "BulletData.exists writable");
 }
 
+static void test_is_attack_frame_anim() {
+  namespace IA = snapshot_convert::IscriptAnim;
+  expect(snapshot_convert::is_attack_frame_anim(IA::GndAttkInit), "GndAttkInit");
+  expect(snapshot_convert::is_attack_frame_anim(IA::GndAttkRpt), "GndAttkRpt");
+  expect(snapshot_convert::is_attack_frame_anim(IA::AirAttkInit), "AirAttkInit");
+  expect(snapshot_convert::is_attack_frame_anim(IA::AirAttkRpt), "AirAttkRpt");
+  expect(!snapshot_convert::is_attack_frame_anim(IA::Walking), "Walking not attack");
+  expect(!snapshot_convert::is_attack_frame_anim(IA::GndAttkToIdle),
+         "GndAttkToIdle not attack");
+  expect(!snapshot_convert::is_attack_frame_anim(IA::CastSpell),
+         "CastSpell not attack-frame");
+  expect(!snapshot_convert::is_attack_frame_anim(IA::Init), "Init not");
+}
+
+// Offline multi-frame: Zealot/Dragoon-style Init then Rpt must keep
+// isAttackFrame true for the whole swing (cooldown-rise proxy is only 1 frame).
+static void test_is_attack_frame_multi_frame_anim() {
+  namespace IA = snapshot_convert::IscriptAnim;
+  // Frame sequence: idle → GndAttkInit (several frames) → GndAttkRpt → idle.
+  const std::uint8_t seq[] = {
+      IA::Walking,     IA::GndAttkInit, IA::GndAttkInit, IA::GndAttkInit,
+      IA::GndAttkRpt,  IA::GndAttkRpt,  IA::GndAttkRpt,  IA::WalkingToIdle};
+  // Cooldown-rise only on the first attack frame (legacy proxy).
+  const bool starting[] = {false, true, false, false, false, false, false, false};
+  int true_streak = 0;
+  int max_streak = 0;
+  for (std::size_t i = 0; i < sizeof(seq); ++i) {
+    const bool legacy =
+        snapshot_convert::compute_is_attack_frame(starting[i], false, 0);
+    const bool anim_based =
+        snapshot_convert::compute_is_attack_frame(starting[i], true, seq[i]);
+    if (i == 1) {
+      expect(legacy, "legacy true only on cooldown rise");
+      expect(anim_based, "anim true on GndAttkInit start");
+    } else if (i >= 2 && i <= 6) {
+      expect(!legacy, "legacy false mid-swing");
+      expect(anim_based, "anim true mid-swing");
+    } else {
+      expect(!legacy, "legacy false idle");
+      expect(!anim_based, "anim false idle");
+    }
+    if (anim_based) {
+      ++true_streak;
+      if (true_streak > max_streak) max_streak = true_streak;
+    } else {
+      true_streak = 0;
+    }
+  }
+  expect_eq(max_streak, 6, "anim isAttackFrame stays true for 6-frame swing");
+}
+
+static void test_sprite_image_offsets_absent() {
+  // Contract: SCR layout must not silently grow invented Image offsets.
+  expect(layout::Sprite::version_specific == 20, "Sprite.version_specific @20");
+  expect(layout::Sprite::size == 40, "Sprite size 40");
+  // No layout::Image — compile-time absence is the gate; runtime size check only.
+}
+
 int main() {
   test_layout_constants();
   test_ceil256();
@@ -196,6 +254,9 @@ int main() {
   test_tech_always_researched();
   test_bullet_parse_and_fill();
   test_client_struct_field_presence();
+  test_is_attack_frame_anim();
+  test_is_attack_frame_multi_frame_anim();
+  test_sprite_image_offsets_absent();
   std::printf("snapshot_conversion failures=%d\n", failures);
   return failures == 0 ? 0 : 1;
 }
