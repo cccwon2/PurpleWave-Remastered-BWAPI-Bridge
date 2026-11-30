@@ -153,6 +153,12 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(build-then-gather-rate-window-test)
   add_test(NAME build-then-gather-rate-window COMMAND build-then-gather-rate-window-test)
 
+  # Move/Gather→Build(Pylon) within 1–10f must encode (short Build windows).
+  add_executable(move-then-build-rate-window-test tests/move_then_build_rate_window_test.cpp)
+  target_include_directories(move-then-build-rate-window-test PRIVATE "${SRC}")
+  jbwapi_msvc_warnings(move-then-build-rate-window-test)
+  add_test(NAME move-then-build-rate-window COMMAND move-then-build-rate-window-test)
+
   # Deterministic fuzz seed=1337, 10k random UnitCommands through encode+translate.
   add_executable(unit-command-fuzz-test tests/unit_command_fuzz_test.cpp)
   target_include_directories(unit-command-fuzz-test PRIVATE "${SRC}")

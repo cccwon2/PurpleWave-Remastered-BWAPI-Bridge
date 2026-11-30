@@ -1,7 +1,7 @@
 // Combat micro rate/dedup windows: Zealot/Dragoon kite (Move→Attack_Unit→Move
 // every 4–8 frames) must not be dropped as rate_limited/deduped. Gather /
-// Return_Cargo share the short windows; macro windows stay long for
-// Rally/Follow/Repair/Train/Build.
+// Return_Cargo / Build / Build_Addon share the short windows; macro windows
+// stay long for Rally/Follow/Repair/Train.
 #include "jbwapi_unit_commands.h"
 
 #include <cstdio>
@@ -34,8 +34,9 @@ int main() {
              && is_combat_micro_uct(UCT::Right_Click_Unit)
              && is_combat_micro_uct(UCT::Right_Click_Position)
              && is_combat_micro_uct(UCT::Stop) && is_combat_micro_uct(UCT::Hold_Position)
-             && is_combat_micro_uct(UCT::Gather) && is_combat_micro_uct(UCT::Return_Cargo),
-         "combat micro UCT set includes Gather/Return_Cargo");
+             && is_combat_micro_uct(UCT::Gather) && is_combat_micro_uct(UCT::Return_Cargo)
+             && is_combat_micro_uct(UCT::Build) && is_combat_micro_uct(UCT::Build_Addon),
+         "combat micro UCT set includes Gather/Return_Cargo/Build");
   expect(!is_combat_micro_uct(UCT::Follow) && !is_combat_micro_uct(UCT::Set_Rally_Position)
              && !is_combat_micro_uct(UCT::Repair) && !is_combat_micro_uct(UCT::Train),
          "Follow/Rally/Repair/Train stay macro");
@@ -179,7 +180,7 @@ int main() {
            "Follow re-admit at macro hot edge dt==24");
   }
 
-  // ---- Train/Build never rate-limited; identical Train still dedup-safe ----
+  // ---- Train never rate-limited; identical Train still dedup-safe ----
   {
     CommandDeduper dedup;
     Cmd train;

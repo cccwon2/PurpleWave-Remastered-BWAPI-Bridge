@@ -342,31 +342,38 @@ inline bool split_select_action(const std::vector<uint8_t>& legacy, std::vector<
 // Drop identical *intent* for the same unit within the last N frames.
 // Default N=48 (~2s at 24 fps): after stable-fp, PW still re-issues every
 // frame; a half-second window still left ~9k bridge packets/min. Wider
-// window keeps stable orders quiet without blocking Train/Build (exempt
-// from the separate hot rate-limit below).
+// window keeps stable orders quiet. Build/Build_Addon use the short combat_*
+// windows below (not this macro 48f) so Move→Build / Build retries stay live.
 inline constexpr int kDefaultDedupFrames = 48;
 // Min frames between *any* hot (Move/Attack/RC/Rally/Gather/…) submit for
 // the same unit, even when the fingerprint changes (cross-tile micro /
 // rally thrash). ~1 Hz per unit at 24 fps → hundreds–low thousands APM
-// with typical army sizes. Production UCTs are not hot (see is_rate_limited_uct).
+// with typical army sizes. Train/Upgrade/Research/Morph/Cancel stay off this
+// path (see is_rate_limited_uct). Build/Build_Addon use short combat_* hot.
 inline constexpr int kDefaultHotRateLimitFrames = 24;
-// Short identical-intent window for combat micro (Zealot/Dragoon kite) and
-// worker re-engage (Gather/Return_Cargo after Build): Move→Attack_Unit→Move
-// or Build→Gather every 4–8 frames must not stick behind the 48f macro dedup.
-// Other hot UCTs (Rally/Follow/Repair) keep kDefaultDedupFrames.
+// Short identical-intent window for combat micro (Zealot/Dragoon kite),
+// worker re-engage (Gather/Return_Cargo after Build), and Build/Build_Addon
+// after Move/Gather: type changes and Build tile/type changes every 1–10
+// frames must not stick behind the 48f macro dedup. Other hot UCTs
+// (Rally/Follow/Repair) keep kDefaultDedupFrames.
 inline constexpr int kDefaultCombatDedupFrames = 6;
-// Short hot min-interval (combat + Gather/Return_Cargo). Same-type same-target
-// spam still throttled; type changes and unit-target retargets always pass
+// Short hot min-interval (combat + Gather/Return_Cargo + Build/Build_Addon).
+// Same-type same-target / same-tile Build spam still throttled; type changes,
+// unit-target retargets, and Build tile/building-type changes always pass
 // (see should_rate_limit).
 inline constexpr int kDefaultCombatHotRateLimitFrames = 2;
 // Ground-order dedup grid. 32px ≈ 1 build tile; absorbs path/micro 1px jitter
 // that would otherwise defeat byte-identical fingerprints every frame.
 inline constexpr int kDedupTilePixels = 32;
 
+inline int quantize_dedup_tile(int v) {
+  return (v / kDedupTilePixels) * kDedupTilePixels;
+}
+
 // Hot path = dominant stream opcodes after #16 (Move/RC_Position 0x60,
-// mineral RC, RallyPointTile 0x61, Attack_Unit). Keep Train/Build/Upgrade/
-// Research/Morph/Cancel responsive (not rate-limited). Combat micro UCTs
-// share this set but use the shorter combat_* windows below.
+// mineral RC, RallyPointTile 0x61, Attack_Unit). Train/Upgrade/Research/
+// Morph/Cancel stay responsive (not rate-limited). Build/Build_Addon are not
+// in this set — they share the shorter combat_* windows via is_combat_micro_uct.
 inline bool is_rate_limited_uct(int type) {
   switch (type) {
     case UCT::Attack_Move:
@@ -386,11 +393,16 @@ inline bool is_rate_limited_uct(int type) {
   }
 }
 
-// Short dedup/hot windows (combat_* knobs): kite/stutter-step and worker
-// re-engage after Build. Stop/Hold use short dedup only (not in
-// is_rate_limited_uct); Attack/Move/RC/Patrol/Gather use short dedup + hot.
-// Return_Cargo is not in is_rate_limited_uct but still gets short windows here
-// so Build→Return_Cargo type-change passes immediately.
+inline bool is_build_uct(int type) {
+  return type == UCT::Build || type == UCT::Build_Addon;
+}
+
+// Short dedup/hot windows (combat_* knobs): kite/stutter-step, worker
+// re-engage after Build, and Build/Build_Addon after Move/Gather. Stop/Hold
+// use short dedup only (not in is_rate_limited_uct); Attack/Move/RC/Patrol/
+// Gather/Build use short dedup + hot. Return_Cargo / Build_Addon are not in
+// is_rate_limited_uct but still get short windows here so type changes
+// (Move→Build, Build→Return_Cargo) pass immediately.
 inline bool is_combat_micro_uct(int type) {
   switch (type) {
     case UCT::Attack_Unit:
@@ -403,6 +415,8 @@ inline bool is_combat_micro_uct(int type) {
     case UCT::Patrol:
     case UCT::Gather:
     case UCT::Return_Cargo:
+    case UCT::Build:
+    case UCT::Build_Addon:
       return true;
     default:
       return false;
@@ -446,9 +460,7 @@ inline std::vector<uint8_t> make_dedup_fingerprint(const Cmd& c,
     fp[off + 3] = static_cast<uint8_t>((y >> 8) & 0xff);
   };
   auto quantize_xy = [&](size_t off) {
-    const int qx = (c.x / kDedupTilePixels) * kDedupTilePixels;
-    const int qy = (c.y / kDedupTilePixels) * kDedupTilePixels;
-    put_xy(off, qx, qy);
+    put_xy(off, quantize_dedup_tile(c.x), quantize_dedup_tile(c.y));
   };
 
   // 0x14 right-click (10B) / 0x15 targeted order (11B): [id][x:2][y:2][…]
@@ -480,6 +492,9 @@ struct CommandDeduper {
     int frame = -1;
     int uct = UCT::None;
     int target_index = -1;  // unit target when applicable; else -1
+    int x = 0;              // tile-quantized Build / Build_Addon site
+    int y = 0;
+    int extra = -1;         // building / addon type for Build*
   };
   std::unordered_map<int, Entry> by_unit;
   // Last successfully encoded hot/combat command per unit.
@@ -507,20 +522,29 @@ struct CommandDeduper {
 
   // Drop hot UCTs that already submitted within the applicable rate window,
   // even when the fingerprint changed (path/rally thrash). Short-window UCTs
-  // (combat + Gather/Return_Cargo): type change (Move→Attack_Unit, Build's
-  // prior Move→Gather) or unit-target change always passes. Production
-  // commands never hit this path.
-  bool should_rate_limit(int unit_index, int uct, int target_index, int frame) const {
+  // (combat + Gather/Return_Cargo + Build*): type change (Move→Build,
+  // Move→Attack_Unit, Build→Gather) or unit-target change always passes.
+  // Build/Build_Addon: tile or building-type change also passes. Train /
+  // Upgrade / Research never hit this path.
+  bool should_rate_limit(int unit_index, int uct, int target_index, int frame,
+                         int x = 0, int y = 0, int extra = -1) const {
     const auto it = last_hot.find(unit_index);
     if (it == last_hot.end()) return false;
 
     if (is_combat_micro_uct(uct)) {
       if (combat_hot_rate_limit_frames <= 0) return false;
-      // Type change → admit immediately (kite / Build→Gather / Gather→Return).
+      // Type change → admit immediately (Move→Build / kite / Build→Gather).
       if (it->second.uct != uct) return false;
       // Unit-target retarget → admit (swap focus fire / mineral patch).
       if (is_unit_targeted_uct(uct) && it->second.target_index != target_index)
         return false;
+      // Build site / building-type change → admit (retry at new tile or type).
+      if (is_build_uct(uct)) {
+        const int qx = quantize_dedup_tile(x);
+        const int qy = quantize_dedup_tile(y);
+        if (qx != it->second.x || qy != it->second.y || extra != it->second.extra)
+          return false;
+      }
       const int dt = frame - it->second.frame;
       return dt >= 0 && dt < combat_hot_rate_limit_frames;
     }
@@ -534,12 +558,18 @@ struct CommandDeduper {
     by_unit[unit_index] = Entry{frame, action};
   }
 
-  void remember_hot(int unit_index, int uct, int target_index, int frame) {
+  void remember_hot(int unit_index, int uct, int target_index, int frame,
+                    int x = 0, int y = 0, int extra = -1) {
     if (!is_combat_micro_uct(uct) && !is_rate_limited_uct(uct)) return;
     HotEntry e;
     e.frame = frame;
     e.uct = uct;
     e.target_index = is_unit_targeted_uct(uct) ? target_index : -1;
+    if (is_build_uct(uct)) {
+      e.x = quantize_dedup_tile(x);
+      e.y = quantize_dedup_tile(y);
+      e.extra = extra;
+    }
     last_hot[unit_index] = std::move(e);
   }
 };
@@ -974,10 +1004,11 @@ struct EncodeResult {
 // suitable for translate_commands().
 //
 // Dedup (optional): when `deduper` is set, identical action bytes for the same
-// unit within the last N frames are dropped (see CommandDeduper). Combat micro
-// and Gather/Return_Cargo use combat_* windows; other hot UCTs use the longer
-// macro windows. Type / unit-target changes on short-window UCTs skip hot
-// rate-limit. Train/Build/Upgrade are never rate-limited.
+// unit within the last N frames are dropped (see CommandDeduper). Combat micro,
+// Gather/Return_Cargo, and Build/Build_Addon use combat_* windows; other hot
+// UCTs use the longer macro windows. Type / unit-target / Build tile-or-type
+// changes on short-window UCTs skip hot rate-limit. Train/Upgrade/Research
+// are never rate-limited.
 //
 // Batch: same-frame Move / Attack_Move / Attack_Unit / Right_Click_* that share
 // identical action bytes are grouped into Select(n≤12)+Command. Other commands
@@ -1022,7 +1053,8 @@ inline EncodeResult encode_batch(const Cmd* cmds, int count, std::vector<uint8_t
       ++r.deduped;
       continue;
     }
-    if (deduper && deduper->should_rate_limit(c.unitIndex, c.type, c.targetIndex, frame)) {
+    if (deduper && deduper->should_rate_limit(c.unitIndex, c.type, c.targetIndex, frame,
+                                              c.x, c.y, c.extra)) {
       ++r.rate_limited;
       continue;
     }
@@ -1030,7 +1062,7 @@ inline EncodeResult encode_batch(const Cmd* cmds, int count, std::vector<uint8_t
     // (and later frames inside the window) are dropped before Select emit.
     if (deduper) {
       deduper->remember(c.unitIndex, frame, fp);
-      deduper->remember_hot(c.unitIndex, c.type, c.targetIndex, frame);
+      deduper->remember_hot(c.unitIndex, c.type, c.targetIndex, frame, c.x, c.y, c.extra);
     }
 
     Item item;

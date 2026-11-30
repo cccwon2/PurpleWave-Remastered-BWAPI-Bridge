@@ -759,7 +759,7 @@ int main() {
     expect(t2.deduped == 1 || t2.encoded == 1, "train second is dedup or encode");
   }
 
-  // Build / Upgrade stay responsive under hot rate-limit defaults.
+  // Build tile change bypasses short hot; Upgrade stays fully exempt.
   {
     CommandDeduper dedup;
     Cmd build;
@@ -770,7 +770,7 @@ int main() {
     build.extra = 156;
     build.selfRace = 2;
     Cmd build2 = build;
-    build2.x = 80;  // different 32px dedup tile → new fingerprint
+    build2.x = 80;  // different 32px dedup tile → new fingerprint + hot bypass
     std::vector<uint8_t> out;
     auto b1 = encode_batch(&build, 1, out, &dedup, 10);
     out.clear();
@@ -805,13 +805,14 @@ int main() {
         "move/attack/stop are combat micro");
     expect(is_rate_limited_uct(UCT::Set_Rally_Position) && is_rate_limited_uct(UCT::Right_Click_Unit),
         "rally/rc_unit are hot");
-    expect(is_combat_micro_uct(UCT::Gather) && is_combat_micro_uct(UCT::Return_Cargo),
-        "gather/return_cargo use short combat windows");
+    expect(is_combat_micro_uct(UCT::Gather) && is_combat_micro_uct(UCT::Return_Cargo)
+            && is_combat_micro_uct(UCT::Build) && is_combat_micro_uct(UCT::Build_Addon),
+        "gather/return_cargo/build use short combat windows");
     expect(!is_combat_micro_uct(UCT::Set_Rally_Position) && !is_combat_micro_uct(UCT::Follow),
         "rally/follow stay macro");
     expect(!is_rate_limited_uct(UCT::Train) && !is_rate_limited_uct(UCT::Build)
             && !is_rate_limited_uct(UCT::Upgrade) && !is_rate_limited_uct(UCT::Research),
-        "production UCTs not hot");
+        "Train/Build/Upgrade/Research not on macro hot=24 path");
   }
 
   // ---- BWAPI 4.4 encode audit: one packet shape check per UnitCommandType ----
