@@ -10,7 +10,7 @@
 namespace bullets_reader {
 namespace {
 
-FILE* g_log = nullptr;
+std::atomic<FILE*> g_log{nullptr};
 std::atomic<std::uint32_t> g_cached_pool_base{0};
 std::atomic<bool> g_pool_resolved_logged{false};
 std::atomic<bool> g_active_seen_logged{false};
@@ -27,10 +27,6 @@ int seh_memcpy(void* dst, const void* src, std::size_t n) {
 bool safe_copy(void* dst, const void* src, std::size_t n) {
   if (!dst || !src || n == 0) return false;
   return seh_memcpy(dst, src, n) != 0;
-}
-
-bool looks_like_user_ptr(std::uint32_t p) {
-  return p >= 0x10000u && p < 0xFFF00000u;
 }
 
 bool read_u32(std::uint32_t addr, std::uint32_t* out) {
@@ -77,7 +73,7 @@ std::uint32_t module_base() {
   return static_cast<std::uint32_t>(reinterpret_cast<uintptr_t>(mod));
 }
 
-// Once per match: free-list → pool_base. Retries each frame until free_count>=50.
+// Once per match: free-list → pool_base. Retries each frame until bounds lock.
 std::uint32_t resolve_pool_base() {
   const std::uint32_t cached = g_cached_pool_base.load(std::memory_order_acquire);
   if (cached != 0) return cached;
@@ -99,13 +95,14 @@ std::uint32_t resolve_pool_base() {
   if (!derive_pool_bounds(free_nodes, free_len, &pool_min, &pool_max)) return 0;
 
   g_cached_pool_base.store(pool_min, std::memory_order_release);
-  if (!g_pool_resolved_logged.exchange(true) && g_log) {
-    std::fprintf(g_log,
+  FILE* log = g_log.load(std::memory_order_acquire);
+  if (!g_pool_resolved_logged.exchange(true) && log) {
+    std::fprintf(log,
                  "{\"stage\":\"%s\",\"pool_base\":%u,\"pool_base_hex\":\"0x%08x\","
                  "\"free_count\":%d,\"free_slot_rva\":%u}\n",
                  k_pool_resolved_stage, pool_min, pool_min, free_len,
                  k_first_free_bullet_rva);
-    std::fflush(g_log);
+    std::fflush(log);
   }
   return pool_min;
 }
@@ -124,7 +121,7 @@ std::uint8_t read_sprite_visibility(std::uint32_t sprite) {
 
 }  // namespace
 
-void set_log(FILE* f) { g_log = f; }
+void set_log(FILE* f) { g_log.store(f, std::memory_order_release); }
 
 void reset_match_cache() {
   g_cached_pool_base.store(0, std::memory_order_release);
@@ -139,12 +136,30 @@ int fill_from_pool(BWAPI::BulletData (&bullets)[k_max_bullets], ResolveFn resolv
   const std::uint32_t pool_base = resolve_pool_base();
   if (pool_base == 0) return 0;
 
+  // Single bulk SEH copy of the contiguous 100-slot pool; fall back per-slot.
+  constexpr std::size_t k_pool_bytes =
+      static_cast<std::size_t>(k_max_bullets) * k_cbullet_size;
+  alignas(std::uint32_t) std::uint8_t pool_buf[k_pool_bytes]{};
+  const bool bulk_ok =
+      looks_like_user_ptr(pool_base) &&
+      safe_copy(pool_buf, reinterpret_cast<const void*>(static_cast<uintptr_t>(pool_base)),
+                k_pool_bytes);
+
   int active = 0;
+  FILE* log = g_log.load(std::memory_order_acquire);
   for (int i = 0; i < k_max_bullets; ++i) {
-    const std::uint32_t addr =
-        pool_base + static_cast<std::uint32_t>(i) * static_cast<std::uint32_t>(k_cbullet_size);
     std::uint8_t raw[k_cbullet_size]{};
-    if (!read_node(addr, raw) || !slot_looks_active(raw, k_cbullet_size)) {
+    bool got = false;
+    if (bulk_ok) {
+      std::memcpy(raw, pool_buf + static_cast<std::size_t>(i) * k_cbullet_size,
+                  k_cbullet_size);
+      got = true;
+    } else {
+      const std::uint32_t addr =
+          pool_base + static_cast<std::uint32_t>(i) * static_cast<std::uint32_t>(k_cbullet_size);
+      got = read_node(addr, raw);
+    }
+    if (!got || !slot_looks_active(raw, k_cbullet_size)) {
       bullets[i].id = i;
       bullets[i].source = -1;
       bullets[i].target = -1;
@@ -164,15 +179,15 @@ int fill_from_pool(BWAPI::BulletData (&bullets)[k_max_bullets], ResolveFn resolv
     snapshot_convert::fill_bullet_data(bullets[i], i, view, src, tgt, self_player);
     ++active;
 
-    if (!g_active_seen_logged.exchange(true) && g_log) {
-      std::fprintf(g_log,
+    if (!g_active_seen_logged.exchange(true) && log) {
+      std::fprintf(log,
                    "{\"stage\":\"%s\",\"frame\":%d,\"slot\":%d,\"player\":%u,"
                    "\"weapon_type\":%u,\"x\":%u,\"y\":%u,\"source\":%d,\"target\":%d}\n",
                    k_pool_active_seen_stage, frame, i, static_cast<unsigned>(view.player),
                    static_cast<unsigned>(view.weapon_type),
                    static_cast<unsigned>(view.position_x),
                    static_cast<unsigned>(view.position_y), src, tgt);
-      std::fflush(g_log);
+      std::fflush(log);
     }
   }
   return active;

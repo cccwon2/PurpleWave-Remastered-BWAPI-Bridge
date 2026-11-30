@@ -161,7 +161,10 @@ static void test_reader_parse_112_and_unit_map() {
 
   std::vector<std::uint8_t> raw(112, 0);
   raw[0x08] = 1;
-  raw[0x0C] = 0x10;  // sprite lo (non-zero for active gate)
+  const std::uint32_t sprite_ok = 0x00100000u;  // user-space sprite for active gate
+  for (int i = 0; i < 4; ++i) {
+    raw[0x0C + i] = static_cast<std::uint8_t>((sprite_ok >> (8 * i)) & 0xff);
+  }
   raw[0x21] = 64;
   raw[0x28] = 10;
   raw[0x2A] = 20;
@@ -212,11 +215,29 @@ static void test_reader_parse_112_and_unit_map() {
   expect_eq(bullets_reader::map_unit_id(0x9999u, [](std::uint32_t) { return -3; }), -1,
             "unknown → -1");
 
-  raw[0x0C] = 0;  // sprite==0
+  // sprite==0 and out-of-range user ptrs rejected.
+  for (int i = 0; i < 4; ++i) raw[0x0C + i] = 0;
   expect(!bullets_reader::slot_looks_active(raw.data(), raw.size()), "sprite==0 rejected");
-  raw[0x0C] = 0x10;
+  const std::uint32_t sprite_low = 0x100u;
+  for (int i = 0; i < 4; ++i) {
+    raw[0x0C + i] = static_cast<std::uint8_t>((sprite_low >> (8 * i)) & 0xff);
+  }
+  expect(!bullets_reader::slot_looks_active(raw.data(), raw.size()),
+         "sprite low 0x100 rejected");
+  const std::uint32_t sprite_high = 0xFFFF0000u;
+  for (int i = 0; i < 4; ++i) {
+    raw[0x0C + i] = static_cast<std::uint8_t>((sprite_high >> (8 * i)) & 0xff);
+  }
+  expect(!bullets_reader::slot_looks_active(raw.data(), raw.size()),
+         "sprite high 0xFFFF0000 rejected");
+  for (int i = 0; i < 4; ++i) {
+    raw[0x0C + i] = static_cast<std::uint8_t>((sprite_ok >> (8 * i)) & 0xff);
+  }
   raw[0x4C] = 12;
   expect(!bullets_reader::slot_looks_active(raw.data(), raw.size()), "player>=12 rejected");
+  expect(bullets_reader::looks_like_user_ptr(sprite_ok), "user ptr ok");
+  expect(!bullets_reader::looks_like_user_ptr(sprite_low), "user ptr low");
+  expect(!bullets_reader::looks_like_user_ptr(sprite_high), "user ptr high");
 }
 
 static void test_reader_pool_bounds_and_stride() {
@@ -224,34 +245,63 @@ static void test_reader_pool_bounds_and_stride() {
   expect(bullets_reader::node_stride_ok(0x1000u, 0x1000u + 0xE0u), "stride 2*0x70");
   expect(!bullets_reader::node_stride_ok(0x1000u, 0x1004u), "bad stride");
   expect(!bullets_reader::node_stride_ok(0, 0x1070u), "zero not ok");
+  expect_eq(static_cast<int>(bullets_reader::pool_full_index_span_bytes()),
+            static_cast<int>(99u * 0x70u), "full index span 99*0x70");
 
-  // Build a free-list of 50 0x70-aligned nodes; count<50 must fail.
-  std::uint32_t free_nodes[50]{};
+  // Partial free list spanning only slots 0..49: count!=100 and span!=99*0x70 → reject.
+  std::uint32_t partial[50]{};
   for (int i = 0; i < 50; ++i) {
-    free_nodes[i] = 0x00B00000u + static_cast<std::uint32_t>(i) * 0x70u;
+    partial[i] = 0x00B00000u + static_cast<std::uint32_t>(i) * 0x70u;
   }
   std::uint32_t pool_min = 0;
   std::uint32_t pool_max = 0;
-  expect(!bullets_reader::derive_pool_bounds(free_nodes, 49, &pool_min, &pool_max),
+  expect(!bullets_reader::derive_pool_bounds(partial, 49, &pool_min, &pool_max),
          "pool needs free_count>=50");
-  expect(bullets_reader::derive_pool_bounds(free_nodes, 50, &pool_min, &pool_max),
-         "pool from free list");
-  expect(pool_min == 0x00B00000u, "pool_min");
-  expect(pool_max == 0x00B00000u + 49u * 0x70u, "pool_max");
+  expect(!bullets_reader::derive_pool_bounds(partial, 50, &pool_min, &pool_max),
+         "reject partial span < 99*0x70");
+
+  // Shifted base: slots 1..50 (slot 0 already active) → reject.
+  std::uint32_t shifted[50]{};
+  for (int i = 0; i < 50; ++i) {
+    shifted[i] = 0x00B00000u + static_cast<std::uint32_t>(i + 1) * 0x70u;
+  }
+  expect(!bullets_reader::derive_pool_bounds(shifted, 50, &pool_min, &pool_max),
+         "reject shifted pool_min (slot 0 active)");
+
+  // Full-span free list: min at slot 0, max at slot 99, count>=50 → accept.
+  std::uint32_t full_span[50]{};
+  for (int i = 0; i < 49; ++i) {
+    full_span[i] = 0x00B00000u + static_cast<std::uint32_t>(i) * 0x70u;
+  }
+  full_span[49] = 0x00B00000u + 99u * 0x70u;
+  expect(bullets_reader::derive_pool_bounds(full_span, 50, &pool_min, &pool_max),
+         "accept full-span free list");
+  expect(pool_min == 0x00B00000u, "full-span pool_min");
+  expect(pool_max == 0x00B00000u + 99u * 0x70u, "full-span pool_max");
+
+  // Full 100-node free list → accept (even before checking span equality).
+  std::uint32_t all_free[100]{};
+  for (int i = 0; i < 100; ++i) {
+    all_free[i] = 0x00B00000u + static_cast<std::uint32_t>(i) * 0x70u;
+  }
+  expect(bullets_reader::derive_pool_bounds(all_free, 100, &pool_min, &pool_max),
+         "accept full 100-node pool");
+  expect(pool_min == 0x00B00000u, "100-node pool_min");
+  expect(pool_max == 0x00B00000u + 99u * 0x70u, "100-node pool_max");
 
   // Misaligned free node → reject.
-  free_nodes[10] = free_nodes[10] + 4u;
-  expect(!bullets_reader::derive_pool_bounds(free_nodes, 50, &pool_min, &pool_max),
+  full_span[10] = full_span[10] + 4u;
+  expect(!bullets_reader::derive_pool_bounds(full_span, 50, &pool_min, &pool_max),
          "reject non-0x70 free nodes");
-  free_nodes[10] = 0x00B00000u + 10u * 0x70u;
+  full_span[10] = 0x00B00000u + 10u * 0x70u;
 
   // Span >= 100*0x70 → reject (move last node past the window).
-  free_nodes[49] = 0x00B00000u + 100u * 0x70u;
-  expect(!bullets_reader::derive_pool_bounds(free_nodes, 50, &pool_min, &pool_max),
+  full_span[49] = 0x00B00000u + 100u * 0x70u;
+  expect(!bullets_reader::derive_pool_bounds(full_span, 50, &pool_min, &pool_max),
          "reject span >= 100*0x70");
 }
 
-// Offline: mock 100-slot pool extracts only sprite!=0 (plus exists/player gates).
+// Offline: mock 100-slot pool extracts only user-ptr sprites (plus exists/player).
 static void test_extract_from_pool_sprite_gate() {
   const std::size_t span = static_cast<std::size_t>(bullets_reader::pool_span_bytes());
   std::vector<std::uint8_t> pool(span, 0);
@@ -276,12 +326,14 @@ static void test_extract_from_pool_sprite_gate() {
 
   // Slot 0: exists but sprite==0 → skip (sprite gate).
   write_slot(0, /*sprite=*/0, /*exists=*/1, /*player=*/0, 1, 2, 9, 0xAAAAu, 0xBBBBu);
-  // Slot 3: active (sprite!=0, exists, player<12).
-  write_slot(3, 0x1000u, 1, 1, 100, 200, 42, 0x11110000u, 0x22220000u);
-  // Slot 7: sprite!=0 but player>=12 → skip.
-  write_slot(7, 0x2000u, 1, 12, 3, 4, 1, 0, 0);
+  // Slot 3: active (user-ptr sprite, exists, player<12).
+  write_slot(3, 0x00100000u, 1, 1, 100, 200, 42, 0x11110000u, 0x22220000u);
+  // Slot 7: valid sprite but player>=12 → skip.
+  write_slot(7, 0x00200000u, 1, 12, 3, 4, 1, 0, 0);
+  // Slot 50: low sprite (0x100) → skip.
+  write_slot(50, 0x100u, 1, 0, 7, 8, 1, 0, 0);
   // Slot 99: active.
-  write_slot(99, 0x3000u, 1, 0, 50, 60, 7, 0x11110000u, 0);
+  write_slot(99, 0x00300000u, 1, 0, 50, 60, 7, 0x11110000u, 0);
 
   BWAPI::BulletData bullets[bullets_reader::k_max_bullets];
   bullets[0].exists = true;  // prove clear/overwrite
@@ -297,6 +349,7 @@ static void test_extract_from_pool_sprite_gate() {
   expect_eq(n, 2, "two active slots");
   expect(!bullets[0].exists, "sprite==0 not extracted");
   expect(!bullets[7].exists, "player>=12 not extracted");
+  expect(!bullets[50].exists, "low sprite not extracted");
   expect(bullets[3].exists, "slot 3 extracted");
   expect_eq(bullets[3].id, 3, "slot 3 id");
   expect_eq(bullets[3].type, 42, "slot 3 weapon");
