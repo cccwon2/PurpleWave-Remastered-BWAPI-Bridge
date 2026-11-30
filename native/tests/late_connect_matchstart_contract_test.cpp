@@ -84,6 +84,13 @@ static void test_late_matchstart_frame_selects_first_frame_wait() {
                                                        first_frame_wait_ms)),
             static_cast<int>(client_wait_ms), "post-MatchStart frames use client_wait_ms");
 
+  // needs=true without MatchStart and without pending must NOT burn 30s
+  // (bad-ACK / ordinary frames before reissue still use client_wait).
+  expect_eq(static_cast<int>(select_frame_done_wait_ms(false, false, true, client_wait_ms,
+                                                       first_frame_wait_ms)),
+            static_cast<int>(client_wait_ms),
+            "needs alone without MatchStart keeps client_wait_ms");
+
   // first_frame_done_pending alone still extends (connect before MatchStart fill).
   expect_eq(static_cast<int>(select_frame_done_wait_ms(true, false, true, client_wait_ms,
                                                        first_frame_wait_ms)),

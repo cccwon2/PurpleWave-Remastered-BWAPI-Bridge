@@ -1,4 +1,5 @@
 // MOCK IPC tests without StarCraft / real Probe. Never claim real-game success.
+#include "jbwapi_late_connect.h"
 #include "jbwapi_server.h"
 #include <BWAPI.h>
 #include <atomic>
