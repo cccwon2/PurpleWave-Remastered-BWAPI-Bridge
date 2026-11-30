@@ -163,6 +163,53 @@ static void test_diag_helpers() {
   expect(!bullets_diag::source_matches(h, 0x1u), "source mismatch");
 }
 
+static void test_data_scan_match_helpers() {
+  expect(bullets_diag::is_aligned_u32(0x1000u), "aligned");
+  expect(!bullets_diag::is_aligned_u32(0x1001u), "unaligned");
+  expect_eq(static_cast<int>(bullets_diag::slot_rva(0x010b36a4u, 0x00400000u)),
+            static_cast<int>(0x00cb36a4u), "slot_rva");
+  expect_eq(static_cast<int>(bullets_diag::preferred_next_offset(0)), 4, "prefer next@4");
+  expect_eq(static_cast<int>(bullets_diag::alternate_next_offset(4)), 0, "alt prev@0");
+
+  const std::uint32_t chain_ok[] = {0xA000u, 0xB000u, 0xC000u};
+  expect_eq(bullets_diag::validate_list_chain(chain_ok, 3, 100), 3, "chain ok");
+  const std::uint32_t chain_cycle[] = {0xA000u, 0xB000u, 0xA000u};
+  expect_eq(bullets_diag::validate_list_chain(chain_cycle, 3, 100), 0, "chain cycle");
+  expect_eq(bullets_diag::validate_list_chain(chain_ok, 0, 100), 0, "chain empty");
+  expect_eq(bullets_diag::validate_list_chain(chain_ok, 3, 2), 0, "chain over max");
+
+  // Node with source@0x64 = firing unit, target@0x5C = other active.
+  std::uint8_t node[0x94]{};
+  const std::uint32_t firing = 0x11110000u;
+  const std::uint32_t other = 0x22220000u;
+  for (int i = 0; i < 4; ++i) {
+    node[0x5C + i] = static_cast<std::uint8_t>((other >> (8 * i)) & 0xff);
+    node[0x64 + i] = static_cast<std::uint8_t>((firing >> (8 * i)) & 0xff);
+  }
+  const std::uint32_t firing_set[] = {firing};
+  const std::uint32_t units[] = {firing, other};
+  auto hit = bullets_diag::scan_node_unit_ptrs(node, sizeof(node), firing_set, 1, units, 2);
+  expect(hit.firing_unit_hit, "firing preferred");
+  expect_eq(hit.source_offset, 0x64, "source offs firing");
+  expect(hit.matched == firing, "matched firing");
+
+  // No firing set → first active hit in window (target@0x5C before source@0x64).
+  hit = bullets_diag::scan_node_unit_ptrs(node, sizeof(node), nullptr, 0, units, 2);
+  expect(!hit.firing_unit_hit, "no firing");
+  expect_eq(hit.source_offset, 0x5C, "first active in window");
+
+  // Head in active_units → exclude via ptr_in_set.
+  expect(bullets_diag::ptr_in_set(firing, units, 2), "head in active");
+  expect(!bullets_diag::ptr_in_set(0x9999u, units, 2), "head not active");
+
+  expect(bullets_diag::candidate_rank_key(true, true, 3) >
+             bullets_diag::candidate_rank_key(false, true, 100),
+         "firing ranks above long non-firing");
+  expect_eq(bullets_diag::k_max_data_scans, 5, "max 5 data scans");
+  expect_eq(bullets_diag::k_data_scan_cooldown_frames, 24, "24-frame cooldown");
+  expect_eq(static_cast<int>(bullets_diag::k_node_hex_bytes), 128, "128-byte hex");
+}
+
 int main() {
   test_clear_all_exists_false();
   test_fill_slot_and_map_failure();
@@ -170,6 +217,7 @@ int main() {
   test_gamedata_bullets_array();
   test_layout_matches_hypothesis();
   test_diag_helpers();
+  test_data_scan_match_helpers();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return 1;
