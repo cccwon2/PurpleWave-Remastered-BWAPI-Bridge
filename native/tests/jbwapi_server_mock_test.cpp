@@ -258,20 +258,29 @@ int main() {
     }
     rematch_match_acked = write_u8(client, 1);
   });
-  server.prepare_rematch(log);
+  // Menu path before rematch_prepare: accept + handshake while OOG.
+  expect(jbwapi_late_connect::should_service_menu_on_tick(
+             /*is_frame_tick=*/false, /*connected=*/false, /*oog_or_ended=*/true),
+         "disconnected OOG non-frame tick should service menu");
   server.service_menu(log);  // accept while out of game + menu frame
   expect(server.connected(), "rematch client accepted on service_menu");
+  expect(server.pipe_code_detected(), "menu ACK detects pipe wire size");
   expect(server.client_needs_match_start(), "new rematch client needs MatchStart");
+  // prepare_rematch after menu handshake must report connected=true.
+  server.prepare_rematch(log);
+  expect(server.connected(), "rematch_prepare keeps connected after menu handshake");
+  expect(server.client_needs_match_start(), "needs MatchStart survives rematch_prepare");
   expect(jbwapi_late_connect::should_reissue_match_start(server.client_needs_match_start(), 50),
       "late-connect gate true when last_frame>=0");
   expect(!jbwapi_late_connect::should_reissue_match_start(server.client_needs_match_start(), -1),
       "early-connect gate false when last_frame<0");
-  // Menu must not burn first_frame pending while MatchStart is still owed.
+  // Menu must not burn first_frame pending while MatchStart is still owed;
+  // even after pipe_code_detected consumed the menu ACK, MatchStart keeps 30s.
   expect(jbwapi_late_connect::select_frame_done_wait_ms(
-             /*first_pending=*/true, /*has_ms=*/true, /*needs=*/true,
+             /*first_pending=*/false, /*has_ms=*/true, /*needs=*/true,
              jbwapi_server::default_client_wait_ms, jbwapi_server::first_frame_wait_ms) ==
              jbwapi_server::first_frame_wait_ms,
-         "late MatchStart frame selects first_frame_wait_ms");
+         "late MatchStart frame selects first_frame_wait_ms after detect");
   server.game_data()->isInGame = true;
   server.game_data()->frameCount = 1;
   server.game_data()->eventCount = 1;

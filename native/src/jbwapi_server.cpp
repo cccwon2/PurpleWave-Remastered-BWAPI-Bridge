@@ -638,14 +638,17 @@ void Server::note_match_end(bool winner, FILE* log) {
 
 void Server::prepare_rematch(FILE* log) {
   if (!running_) return;
-  // Disconnected: clear stale in-game flags so Client.connect / pre-game wait
-  // does not see a leftover MatchStart frame from the previous game.
-  if (!connected_ && data_) {
+  // Always leave out-of-game before accept/handshake so service_menu does not
+  // early-return on a stale isInGame=true from the previous match.
+  if (data_) {
     data_->isInGame = false;
     data_->eventCount = 0;
   }
   update_keepalive();
-  if (!connected_) check_for_connections(log);
+  // Last-chance accept + menu_frame_done when post-match menu ticks never
+  // connected the client. If already connected, skip another exchange so the
+  // next pipe frame the client sees is MatchStart (not a duplicate menu ACK).
+  if (!connected_) service_menu(log);
   if (log) {
     std::fprintf(log,
         "{\"stage\":\"jbwapi_rematch_prepare\",\"revision\":\"%s\",\"connected\":%s,"

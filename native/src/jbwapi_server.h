@@ -12,11 +12,11 @@
 
 namespace jbwapi_server {
 
-// v2_rc14_late_matchstart_wait: late-connect MatchStart frame (frame>0 reissue)
-// always uses first_frame_client_wait_ms even after menu burned first_frame
-// pending. Retains rc13 late-connect MatchStart, rc12 pipe auto-detect, rc11
-// first-frame wait, rc10 events/map, rc9 snapshot.
-inline constexpr const char* revision = "jbwapi_server_v2_rc14_late_matchstart_wait";
+// v2_rc15_rematch_menu_accept: post-match menu accepts + handshakes on
+// non-frame ticks while !connected so rematch starts connected=true. Retains
+// rc14 late MatchStart 30s wait, rc13 late-connect MatchStart, rc12 pipe
+// auto-detect, rc11 first-frame wait, rc10 events/map, rc9 snapshot.
+inline constexpr const char* revision = "jbwapi_server_v2_rc15_rematch_menu_accept";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,
@@ -94,8 +94,8 @@ public:
   void note_match_end(bool winner, FILE* log);
 
   // Between matches / on SCR frame counter reset: keepalive, clear stale
-  // in-game flags when disconnected, and non-blocking accept so a restarted
-  // PurpleWave can claim the pipe before MatchStart is published.
+  // in-game flags, and if still disconnected run service_menu (accept +
+  // handshake) so a restarted PurpleWave can claim the pipe before MatchStart.
   void prepare_rematch(FILE* log);
 
   // Drop client connection; game table row stays reserved for this PID.

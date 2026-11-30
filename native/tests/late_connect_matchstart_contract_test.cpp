@@ -61,6 +61,23 @@ static void test_should_reissue_gate() {
   expect(!should_reissue_match_start(false, 120), "already got MatchStart");
 }
 
+static void test_menu_service_tick_gate() {
+  using jbwapi_late_connect::should_service_menu_on_tick;
+  // In-match: never service menu from this gate.
+  expect(!should_service_menu_on_tick(true, false, false), "in-match frame tick no menu");
+  expect(!should_service_menu_on_tick(false, false, false), "in-match non-frame no menu");
+  // Post-match / pre-game while disconnected: non-frame ticks must accept.
+  expect(should_service_menu_on_tick(false, false, true),
+         "OOG disconnected non-frame tick services menu");
+  expect(should_service_menu_on_tick(true, false, true),
+         "OOG disconnected frame tick services menu");
+  // Already connected: only frame ticks exchange (avoid non-frame flood).
+  expect(!should_service_menu_on_tick(false, true, true),
+         "OOG connected non-frame skips menu flood");
+  expect(should_service_menu_on_tick(true, true, true),
+         "OOG connected frame tick services menu");
+}
+
 static void test_late_matchstart_frame_selects_first_frame_wait() {
   using jbwapi_late_connect::is_late_connect_match_start_frame;
   using jbwapi_late_connect::select_frame_done_wait_ms;
@@ -78,6 +95,15 @@ static void test_late_matchstart_frame_selects_first_frame_wait() {
                 /*client_needs_match_start=*/true, client_wait_ms, first_frame_wait_ms)),
             static_cast<int>(first_frame_wait_ms),
             "late MatchStart frame uses first_frame_wait_ms");
+
+  // Safety: pipe_code_detected consumed an earlier ACK (pending already false).
+  // Real MatchStart / onStart frame must still select first_frame_wait_ms.
+  expect_eq(static_cast<int>(select_frame_done_wait_ms(
+                /*first_frame_done_pending=*/false,
+                /*frame_has_match_start=*/true,
+                /*client_needs_match_start=*/false, client_wait_ms, first_frame_wait_ms)),
+            static_cast<int>(first_frame_wait_ms),
+            "MatchStart alone keeps first_frame_wait after prior ACK/detect");
 
   // After that ACK: needs cleared, no MatchStart on later frames → client_wait.
   expect_eq(static_cast<int>(select_frame_done_wait_ms(false, false, false, client_wait_ms,
@@ -154,6 +180,7 @@ static void test_reset_clears_entry_info_flags() {
 
 int main() {
   test_should_reissue_gate();
+  test_menu_service_tick_gate();
   test_late_matchstart_frame_selects_first_frame_wait();
   test_stale_history_without_reset_skips_birth();
   test_late_connect_first_frame_events();

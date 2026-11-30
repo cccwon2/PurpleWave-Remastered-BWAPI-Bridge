@@ -479,11 +479,17 @@ void update_frame() {
 void guarded_frame_cpp(bool frame) {
   try {
     if (last_frame >= 0 && !scr::read<uint8_t>(scr::addr(0x121758d))) finish_match();
-    if (frame) {
-      if (external_server.running() && (last_frame < 0 || match_ended))
-        external_server.service_menu(log_file);
-      update_frame();
+    // Rematch menu: after match_end, in-game frame sites often stop firing.
+    // Still accept + complete service_menu handshake on non-frame ticks while
+    // !connected so rematch_prepare sees connected=true (not mid-match late
+    // connect with a 3s onStart budget).
+    const bool oog_or_ended = (last_frame < 0 || match_ended);
+    if (external_server.running() &&
+        jbwapi_late_connect::should_service_menu_on_tick(
+            frame, external_server.connected(), oog_or_ended)) {
+      external_server.service_menu(log_file);
     }
+    if (frame) update_frame();
   } catch (const std::exception& e) {
     failed = true;
     restore_speed();
