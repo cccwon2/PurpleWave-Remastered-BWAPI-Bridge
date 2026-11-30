@@ -269,8 +269,10 @@ constexpr size_t provided = 0;
 constexpr size_t used = 48;
 constexpr size_t max = 96;
 }
-// BW::CBullet (112 bytes). Remaster first-active pointer not yet in
-// scr_profile_13515_x86.h — Snapshot clears GameData.bullets until bound.
+// BW::CBullet (112 bytes, classic CBullet.h). Remaster first-active pointer is
+// NOT in scr_profile_13515_x86.h — Case B: Snapshot clears GameData.bullets and
+// only PLUTO_DIAG_BULLETS=1 dumps candidates (see bullets_diag.h). Do not invent
+// a pool VA here.
 namespace Bullet {
 constexpr size_t size = 112;
 constexpr size_t prev = 0;

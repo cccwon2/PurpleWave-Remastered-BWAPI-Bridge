@@ -1,0 +1,179 @@
+// Offline GameData::bullets[100] mapping contracts (no SCR).
+#include "bullet_snapshot.h"
+#include "bullets_diag.h"
+#include "scr_layout.h"
+#include <BWAPI/Client/BulletData.h>
+#include <BWAPI/Client/GameData.h>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace {
+int failures = 0;
+void expect(bool ok, const char* name) {
+  if (!ok) {
+    std::printf("FAIL %s\n", name);
+    ++failures;
+  } else {
+    std::printf("OK %s\n", name);
+  }
+}
+void expect_eq(int got, int want, const char* name) {
+  if (got != want) {
+    std::printf("FAIL %s got=%d want=%d\n", name, got, want);
+    ++failures;
+  } else {
+    std::printf("OK %s=%d\n", name, got);
+  }
+}
+}  // namespace
+
+static void test_clear_all_exists_false() {
+  BWAPI::BulletData bullets[bullet_snapshot::k_max_bullets];
+  for (auto& b : bullets) {
+    b.exists = true;
+    b.id = 99;
+    b.source = 7;
+  }
+  bullet_snapshot::clear_all(bullets);
+  expect_eq(bullet_snapshot::k_max_bullets, 100, "max slots");
+  int lingering = 0;
+  for (int i = 0; i < bullet_snapshot::k_max_bullets; ++i) {
+    if (bullets[i].exists) ++lingering;
+  }
+  expect_eq(lingering, 0, "all slots exists=false");
+  expect_eq(static_cast<int>(bullets[0].id), 0, "cleared id zero");
+  expect_eq(static_cast<int>(bullets[0].source), 0, "cleared source zero");
+}
+
+static std::vector<std::uint8_t> make_raw_bullet(std::uint32_t source, std::uint32_t target,
+                                                 std::uint16_t x, std::uint16_t y,
+                                                 std::uint8_t weapon, std::uint8_t timer) {
+  std::vector<std::uint8_t> raw(bullet_snapshot::k_cbullet_size, 0);
+  raw[0x08] = 1;  // exists
+  raw[0x28] = static_cast<std::uint8_t>(x & 0xff);
+  raw[0x29] = static_cast<std::uint8_t>((x >> 8) & 0xff);
+  raw[0x2A] = static_cast<std::uint8_t>(y & 0xff);
+  raw[0x2B] = static_cast<std::uint8_t>((y >> 8) & 0xff);
+  raw[0x4A] = 64;  // direction → angle 0
+  raw[0x4C] = 1;   // player
+  raw[0x60] = weapon;
+  raw[0x61] = timer;
+  for (int i = 0; i < 4; ++i) {
+    raw[0x5C + i] = static_cast<std::uint8_t>((target >> (8 * i)) & 0xff);
+    raw[0x64 + i] = static_cast<std::uint8_t>((source >> (8 * i)) & 0xff);
+  }
+  return raw;
+}
+
+static void test_fill_slot_and_map_failure() {
+  auto raw = make_raw_bullet(0x11110000u, 0x22220000u, 100, 200, 42, 17);
+  BWAPI::BulletData out{};
+  bullet_snapshot::fill_slot(out, 3, raw.data(), raw.size(), /*source*/11, /*target*/22,
+                             /*self=*/0);
+  expect_eq(out.id, 3, "slot id");
+  expect_eq(out.type, 42, "slot type");
+  expect_eq(out.source, 11, "slot source");
+  expect_eq(out.target, 22, "slot target");
+  expect_eq(out.positionX, 100, "slot x");
+  expect_eq(out.positionY, 200, "slot y");
+  expect_eq(out.removeTimer, 17, "slot timer");
+  expect(out.exists, "slot exists");
+
+  // Map failure → -1.
+  bullet_snapshot::fill_slot(out, 4, raw.data(), raw.size(), -1, -1, 0);
+  expect_eq(out.source, -1, "map fail source");
+  expect_eq(out.target, -1, "map fail target");
+  expect(out.exists, "still exists from raw");
+
+  // Truncated raw → exists false, ids preserved as -1.
+  bullet_snapshot::fill_slot(out, 5, raw.data(), 8, -1, -1, 0);
+  expect(!out.exists, "short raw not exists");
+  expect_eq(out.source, -1, "short raw source -1");
+  expect_eq(out.target, -1, "short raw target -1");
+}
+
+static void test_fill_from_raw_list_resolve() {
+  auto a = make_raw_bullet(0xAAAAu, 0xBBBBu, 10, 20, 1, 2);
+  auto b = make_raw_bullet(0xCCCCu, 0, 30, 40, 3, 4);
+  const std::uint8_t* raws[3] = {a.data(), b.data(), nullptr};
+  BWAPI::BulletData bullets[bullet_snapshot::k_max_bullets];
+  // Seed garbage in high slots to prove clear.
+  bullets[99].exists = true;
+  bullets[99].id = 99;
+
+  const int n = bullet_snapshot::fill_from_raw_list(
+      bullets, raws, 3,
+      [](std::uint32_t p) -> int {
+        if (p == 0xAAAAu) return 7;
+        if (p == 0xBBBBu) return 8;
+        // 0xCCCC unknown → negative ⇒ -1
+        return -5;
+      },
+      /*self=*/0);
+
+  expect_eq(n, 3, "wrote 3 slots");
+  expect_eq(bullets[0].source, 7, "list0 source");
+  expect_eq(bullets[0].target, 8, "list0 target");
+  expect(bullets[0].exists, "list0 exists");
+  expect_eq(bullets[1].source, -1, "unknown source → -1");
+  expect_eq(bullets[1].target, -1, "null target → -1");
+  expect(bullets[1].exists, "list1 exists");
+  expect(!bullets[2].exists, "null raw slot");
+  expect_eq(bullets[2].source, -1, "null raw source -1");
+  expect(!bullets[99].exists, "tail cleared");
+}
+
+static void test_gamedata_bullets_array() {
+  // GameData is huge — heap allocate (stack would overflow).
+  auto* gd = new BWAPI::GameData();
+  gd->bullets[0].exists = true;
+  bullet_snapshot::clear_all(gd->bullets);
+  expect(!gd->bullets[0].exists, "GameData.bullets cleared");
+  expect_eq(static_cast<int>(sizeof(gd->bullets) / sizeof(gd->bullets[0])), 100,
+            "GameData.bullets[100]");
+  delete gd;
+}
+
+static void test_layout_matches_hypothesis() {
+  expect_eq(static_cast<int>(layout::Bullet::size),
+            static_cast<int>(bullet_snapshot::k_cbullet_size), "size 112");
+  expect_eq(static_cast<int>(layout::Bullet::weapon_type),
+            static_cast<int>(bullets_diag::Hyp::weapon_type), "weapon offs");
+  expect_eq(static_cast<int>(layout::Bullet::remove_timer),
+            static_cast<int>(bullets_diag::Hyp::remove_timer), "timer offs");
+  expect_eq(static_cast<int>(layout::Bullet::source_unit),
+            static_cast<int>(bullets_diag::Hyp::source_unit), "source offs");
+  expect_eq(static_cast<int>(layout::Bullet::attack_target), 88, "attackTarget union");
+}
+
+static void test_diag_helpers() {
+  expect(bullets_diag::is_ranged_probe_type(66), "Dragoon ranged");
+  expect(!bullets_diag::is_ranged_probe_type(65), "Zealot not ranged probe");
+  expect(bullets_diag::is_attack_start(10, 0, 0, 0), "gcd rise");
+  expect(!bullets_diag::is_attack_start(5, 5, 3, 3), "no rise");
+
+  auto raw = make_raw_bullet(0xDEADBEEFu, 0xCAFEBABAu, 12, 34, 9, 5);
+  const auto h = bullets_diag::parse_hypothesis(raw.data(), raw.size());
+  expect_eq(static_cast<int>(h.weapon_type), 9, "hyp weapon");
+  expect_eq(static_cast<int>(h.remove_timer), 5, "hyp timer");
+  expect_eq(static_cast<int>(h.pos_x), 12, "hyp x");
+  expect_eq(static_cast<int>(h.pos_y), 34, "hyp y");
+  expect(bullets_diag::source_matches(h, 0xDEADBEEFu), "source match");
+  expect(!bullets_diag::source_matches(h, 0x1u), "source mismatch");
+}
+
+int main() {
+  test_clear_all_exists_false();
+  test_fill_slot_and_map_failure();
+  test_fill_from_raw_list_resolve();
+  test_gamedata_bullets_array();
+  test_layout_matches_hypothesis();
+  test_diag_helpers();
+  if (failures) {
+    std::printf("%d failure(s)\n", failures);
+    return 1;
+  }
+  std::printf("all ok\n");
+  return 0;
+}

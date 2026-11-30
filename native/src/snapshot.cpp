@@ -5,6 +5,8 @@
 #include "scr_profile_13515_x86.h"
 #include "scr_layout.h"
 #include "isattackframe_diag.h"
+#include "bullet_snapshot.h"
+#include "bullets_diag.h"
 #include "worker_timing.h"
 #include "session.h"
 #include "team_view.h"
@@ -458,6 +460,13 @@ void Snapshot::update_unit(int id) {
         data->frameCount, id, d.type, p, sprite, d.groundWeaponCooldown,
         old.groundWeaponCooldown, d.airWeaponCooldown, old.airWeaponCooldown);
   }
+  // Case B bullets discovery: remember ranged attack starts for PLUTO_DIAG_BULLETS.
+  if (bullets_diag::enabled() &&
+      bullets_diag::is_attack_start(d.groundWeaponCooldown, old.groundWeaponCooldown,
+                                    d.airWeaponCooldown, old.airWeaponCooldown)) {
+    bullets_diag::note_attack_start(data->frameCount, id, d.type, p, d.positionX,
+                                    d.positionY);
+  }
   bool have_primary_anim=false;
   uint8_t primary_anim=0;
   if(sprite!=0){
@@ -488,8 +497,14 @@ void Snapshot::update_unit(int id) {
   }
 }
 void Snapshot::update_bullets() {
-  // SCR 13515 first-active bullet pointer is not yet in scr_profile — clear so
-  // stale shared-memory bullets cannot linger across frames. Conversion helper
-  // (snapshot_convert::fill_bullet_data) is covered by offline tests.
-  for (auto& b : data->bullets) b = {};
+  // Case B: SCR 13515 first-active bullet pointer is not in scr_profile —
+  // never invent a pool VA. Clear every frame so stale shared-memory bullets
+  // cannot linger. Mapping helper: bullet_snapshot.h (offline tests).
+  bullet_snapshot::clear_all(data->bullets);
+  // Optional discovery dump: PLUTO_DIAG_BULLETS=1 → bridge.log (~1s, zero cost unset).
+  if (bullets_diag::enabled()) {
+    // Anchor scan on the verified first_active_unit *slot* address only.
+    bullets_diag::maybe_dump(data->frameCount,
+                             static_cast<std::uint32_t>(scr::addr(0x10436a4u)));
+  }
 }
