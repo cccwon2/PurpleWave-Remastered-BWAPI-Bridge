@@ -12,11 +12,10 @@
 
 namespace jbwapi_server {
 
-// v2_rc16_late_connect_two_round: in-game late connect at frame>0 handshakes
-// first (no MatchStart), then reissues MatchStart+units with 30s wait once
-// pipe_code_detected. Retains rc15 rematch menu accept, rc14 late MatchStart
-// wait, rc13 late-connect MatchStart, rc12 pipe auto-detect.
-inline constexpr const char* revision = "jbwapi_server_v2_rc16_late_connect_two_round";
+// v2_rc17_idle_worker_reengage: idle Gather/Return_Cargo/Right_Click_* bypass
+// dedup+hot so SCR-ignored post-Build retries resend. Retains rc16 late
+// connect two-round handshake, rc15 rematch menu, rc14 late MatchStart wait.
+inline constexpr const char* revision = "jbwapi_server_v2_rc17_idle_worker_reengage";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,

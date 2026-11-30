@@ -69,6 +69,10 @@ enum : int {
 // Values verified against vendor BWAPI 4.4 Order.h (contiguous Enum).
 namespace Ord {
 enum : int {
+  // Idle / standby (BWAPI Orders::Enum contiguous from Die=0).
+  Stop = 1,
+  Guard = 2,
+  PlayerGuard = 3,
   Move = 6,
   Attack1 = 8,
   AttackUnit = 10,
@@ -217,6 +221,10 @@ struct Cmd {
   int unitType = -1;          // GameData.units[unitIndex].type; -1 if unknown
   int targetType = -1;        // GameData.units[targetIndex].type; -1 if unknown
   int selfRace = 1;           // BWAPI Races: Zerg=0 Terran=1 Protoss=2 (build order byte)
+  // Snapshot of the issuing unit at ingress (for idle re-engage bypass).
+  // Defaults leave offline encode paths unchanged (no idle bypass).
+  bool unitIdle = false;      // GameData.units[unitIndex].isIdle
+  int unitOrder = -1;         // GameData.units[unitIndex].order; -1 if unknown
 };
 
 // JBWAPI UnitCommand defaults x/y to Position.None (32000, 32032) for
@@ -438,6 +446,32 @@ inline bool is_unit_targeted_uct(int type) {
     default:
       return false;
   }
+}
+
+// Worker re-engage after Build / ResetCollision: SC:R may ignore the first
+// Gather / Return_Cargo / Right_Click while the unit is still idle
+// (PlayerGuard / Stop / Guard). Bot retries must not be dropped as duplicates.
+inline bool is_idle_worker_reengage_uct(int type) {
+  switch (type) {
+    case UCT::Gather:
+    case UCT::Return_Cargo:
+    case UCT::Right_Click_Unit:
+    case UCT::Right_Click_Position:
+      return true;
+    default:
+      return false;
+  }
+}
+
+inline bool unit_appears_idle(const Cmd& c) {
+  if (c.unitIdle) return true;
+  if (c.unitOrder < 0) return false;
+  return c.unitOrder == Ord::PlayerGuard || c.unitOrder == Ord::Stop
+      || c.unitOrder == Ord::Guard;
+}
+
+inline bool should_bypass_filters_for_idle_reengage(const Cmd& c) {
+  return is_idle_worker_reengage_uct(c.type) && unit_appears_idle(c);
 }
 
 // Dedup fingerprint from encoded action bytes. Submitted packets keep exact
@@ -1008,7 +1042,8 @@ struct EncodeResult {
 // Gather/Return_Cargo, and Build/Build_Addon use combat_* windows; other hot
 // UCTs use the longer macro windows. Type / unit-target / Build tile-or-type
 // changes on short-window UCTs skip hot rate-limit. Train/Upgrade/Research
-// are never rate-limited.
+// are never rate-limited. Idle workers issuing Gather / Return_Cargo /
+// Right_Click_* bypass both filters (SCR may have ignored the prior packet).
 //
 // Batch: same-frame Move / Attack_Move / Attack_Unit / Right_Click_* that share
 // identical action bytes are grouped into Select(n≤12)+Command. Other commands
@@ -1049,12 +1084,18 @@ inline EncodeResult encode_batch(const Cmd* cmds, int count, std::vector<uint8_t
     // Stabilized fingerprint (xy zeroed / tile-quantized); raw action still emitted.
     const std::vector<uint8_t> fp =
         make_dedup_fingerprint(c, split_ok ? action : legacy);
-    if (deduper && deduper->should_drop(c.unitIndex, c.type, frame, fp)) {
+    // Idle worker re-engage: previous Gather/RC may not have applied (e.g. after
+    // CreateProtossBuilding / ResetCollision). Bypass dedup + hot so retries
+    // resend immediately while the unit is still idle.
+    const bool idle_reengage = should_bypass_filters_for_idle_reengage(c);
+    if (!idle_reengage && deduper
+        && deduper->should_drop(c.unitIndex, c.type, frame, fp)) {
       ++r.deduped;
       continue;
     }
-    if (deduper && deduper->should_rate_limit(c.unitIndex, c.type, c.targetIndex, frame,
-                                              c.x, c.y, c.extra)) {
+    if (!idle_reengage && deduper
+        && deduper->should_rate_limit(c.unitIndex, c.type, c.targetIndex, frame,
+                                      c.x, c.y, c.extra)) {
       ++r.rate_limited;
       continue;
     }

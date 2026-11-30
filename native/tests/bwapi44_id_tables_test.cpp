@@ -126,6 +126,9 @@ int main() {
   expect_eq(UT::None, UTE::None, "UT::None");
 
   // ---- Orders ----
+  expect_eq(Ord::Stop, OE::Stop, "Ord::Stop");
+  expect_eq(Ord::Guard, OE::Guard, "Ord::Guard");
+  expect_eq(Ord::PlayerGuard, OE::PlayerGuard, "Ord::PlayerGuard");
   expect_eq(Ord::Move, OE::Move, "Ord::Move");
   expect_eq(Ord::Attack1, OE::Attack1, "Ord::Attack1");
   expect_eq(Ord::AttackUnit, OE::AttackUnit, "Ord::AttackUnit");
