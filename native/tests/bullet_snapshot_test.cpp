@@ -242,6 +242,70 @@ static void test_reader_stride_and_slot_order() {
   expect(!saw_zero, "exclude self/0");
 }
 
+// Regression: frames 48–72 cached delta=+32 / list_len=1 unrelated struct.
+// list_len==1 must not skip pool/0x70 membership; only in-pool heads pass.
+static void test_reader_pool_rejects_list_len1_false_positive() {
+  const std::uint32_t free_nodes[] = {0x00B00000u, 0x00B00070u, 0x00B000E0u, 0x00B00150u};
+  std::uint32_t pool_min = 0;
+  std::uint32_t pool_max = 0;
+  expect(!bullets_reader::derive_pool_bounds(free_nodes, 1, &pool_min, &pool_max),
+         "pool needs ≥2 free nodes");
+  expect(bullets_reader::derive_pool_bounds(free_nodes, 4, &pool_min, &pool_max),
+         "pool from free list");
+  expect(pool_min == 0x00B00000u, "pool_min");
+  expect(pool_max == 0x00B00150u, "pool_max");
+
+  // Misaligned free nodes → reject.
+  const std::uint32_t free_bad[] = {0x00B00000u, 0x00B00004u};
+  expect(!bullets_reader::derive_pool_bounds(free_bad, 2, &pool_min, &pool_max),
+         "reject non-0x70 free nodes");
+
+  // Re-derive good bounds after the failed call above.
+  expect(bullets_reader::derive_pool_bounds(free_nodes, 4, &pool_min, &pool_max),
+         "re-derive pool");
+
+  // Unrelated struct near first_free (+0x20 class of false positive): not in pool.
+  const std::uint32_t unrelated = 0x00DEAD20u;
+  expect(!bullets_reader::addr_in_bullet_pool(unrelated, pool_min, pool_max),
+         "reject out-of-pool addr");
+  const std::uint32_t single_out[] = {unrelated};
+  expect_eq(bullets_reader::validate_active_chain(single_out, 1, 100), 1,
+            "old gate: list_len==1 stride skipped");
+  expect_eq(bullets_reader::validate_active_chain_in_pool(single_out, 1, 100, pool_min, pool_max),
+            0, "new gate: list_len==1 out-of-pool rejected");
+
+  // Only 0x70-aligned addresses inside the 100-slot window are accepted.
+  const std::uint32_t in_pool = pool_min + 5u * 0x70u;  // beyond observed free max, still pool
+  expect(bullets_reader::addr_in_bullet_pool(in_pool, pool_min, pool_max),
+         "accept 0x70-aligned in full pool");
+  expect(!bullets_reader::addr_in_bullet_pool(in_pool + 4u, pool_min, pool_max),
+         "reject misaligned near pool");
+  expect(!bullets_reader::addr_in_bullet_pool(pool_min + 100u * 0x70u, pool_min, pool_max),
+         "reject past 100-slot window");
+
+  const std::uint32_t single_in[] = {in_pool};
+  expect_eq(bullets_reader::validate_active_chain_in_pool(single_in, 1, 100, pool_min, pool_max),
+            1, "accept list_len==1 in-pool");
+
+  std::vector<std::uint8_t> raw(112, 0);
+  raw[0x08] = 1;     // exists
+  raw[0x0C] = 0x10;  // sprite
+  raw[0x4C] = 3;     // player < 12
+  expect(bullets_reader::active_head_candidate_ok(in_pool, raw.data(), raw.size(), pool_min,
+                                                  pool_max),
+         "in-pool head candidate ok");
+  expect(!bullets_reader::active_head_candidate_ok(unrelated, raw.data(), raw.size(), pool_min,
+                                                   pool_max),
+         "out-of-pool head rejected even if fields look active");
+
+  raw[0x4C] = 12;  // player >= 12
+  expect(!bullets_reader::head_node_looks_active(raw.data(), raw.size()),
+         "player>=12 rejected");
+  expect(!bullets_reader::active_head_candidate_ok(in_pool, raw.data(), raw.size(), pool_min,
+                                                   pool_max),
+         "player>=12 candidate rejected");
+}
+
 static void test_diag_helpers() {
   expect(bullets_diag::is_ranged_probe_type(66), "Dragoon ranged");
   expect(!bullets_diag::is_ranged_probe_type(65), "Zealot not ranged probe");
@@ -323,6 +387,7 @@ int main() {
   test_layout_matches_hypothesis();
   test_reader_parse_112_and_unit_map();
   test_reader_stride_and_slot_order();
+  test_reader_pool_rejects_list_len1_false_positive();
   test_diag_helpers();
   test_data_scan_match_helpers();
   if (failures) {
