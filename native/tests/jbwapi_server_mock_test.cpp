@@ -260,8 +260,17 @@ int main() {
   server.prepare_rematch(log);
   server.service_menu(log);  // accept while out of game + menu frame
   expect(server.connected(), "rematch client accepted on service_menu");
+  expect(server.client_needs_match_start(), "new rematch client needs MatchStart");
+  expect(jbwapi_late_connect::should_reissue_match_start(server.client_needs_match_start(), 50),
+      "late-connect gate true when last_frame>=0");
+  expect(!jbwapi_late_connect::should_reissue_match_start(server.client_needs_match_start(), -1),
+      "early-connect gate false when last_frame<0");
   server.game_data()->isInGame = true;
   server.game_data()->frameCount = 1;
+  server.game_data()->eventCount = 1;
+  server.game_data()->events[0].type = BWAPI::EventType::MatchStart;
+  server.game_data()->events[0].v1 = 0;
+  server.game_data()->events[0].v2 = 0;
   server.game_data()->unitCommandCount = 0;
   server.game_data()->commandCount = 0;
   const bool rematch_pub = server.publish_frame(log);
@@ -271,6 +280,7 @@ int main() {
   expect(rematch_pub, "rematch publish_frame success");
   expect(rematch_apply == 1, "rematch ingress applied (commands would flow)");
   expect(server.game_data()->unitCommandCount == 0, "rematch ingress cleared");
+  expect(!server.client_needs_match_start(), "MatchStart publish clears needs flag");
   std::printf("OK MOCK rematch reconnect + second-match publish\n");
 
   if (client != INVALID_HANDLE_VALUE) CloseHandle(client);

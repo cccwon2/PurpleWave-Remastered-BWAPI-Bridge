@@ -358,6 +358,8 @@ void Server::check_for_connections(FILE* log) {
 
   connected_ = true;
   first_frame_done_pending_ = true;
+  // New client has not seen MatchStart yet (may attach mid-match after rematch).
+  client_needs_match_start_ = true;
   // New client: start with JBWAPI-safe 1-byte writes until first ACK size locks.
   pipe_code_bytes_ = default_pipe_code_bytes;
   pipe_code_detected_ = false;
@@ -367,7 +369,8 @@ void Server::check_for_connections(FILE* log) {
   if (log) {
     std::fprintf(log,
         "{\"stage\":\"jbwapi_client_connected\",\"revision\":\"%s\",\"pid\":%lu,\"game_table_index\":%d,"
-        "\"first_frame_wait_ms\":%lu,\"pipe_code_bytes\":%lu,\"pipe_code_detected\":false}\n",
+        "\"first_frame_wait_ms\":%lu,\"pipe_code_bytes\":%lu,\"pipe_code_detected\":false,"
+        "\"client_needs_match_start\":true}\n",
         revision, static_cast<unsigned long>(server_pid_), game_table_index_,
         static_cast<unsigned long>(first_frame_client_wait_ms),
         static_cast<unsigned long>(pipe_code_bytes_));
@@ -386,6 +389,7 @@ void Server::disconnect_client(FILE* log, const char* reason) {
   }
   connected_ = false;
   first_frame_done_pending_ = false;
+  client_needs_match_start_ = false;
   pipe_code_bytes_ = default_pipe_code_bytes;
   pipe_code_detected_ = false;
   update_keepalive();
@@ -579,6 +583,8 @@ bool Server::publish_frame(FILE* log) {
     disconnect_client(log, "frame_done_timeout_or_drop");
     return false;
   }
+  // Client has now received MatchStart (or was already past it on this frame).
+  if (frame_has_match_start()) client_needs_match_start_ = false;
   // Observe-only: rate-limited endgame stall fields for Analyze-EndgameStall.ps1.
   // Must not alter ingress, GameData control fields, or apply/clear ordering.
   log_endgame_stall_diag(data_, log);

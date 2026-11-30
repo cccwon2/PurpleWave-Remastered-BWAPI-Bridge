@@ -428,7 +428,24 @@ void update_frame() {
     snapshot = std::make_unique<Snapshot>(external_server.game_data());
   }
   snapshot->ally_as_neutral = false;
-  if (!snapshot->update(last_frame < 0)) return;
+  // Rematch late connect: client attached after MatchStart was already emitted
+  // (and often never published). Reissue first-frame Snapshot so JBWAPI gets
+  // MatchStart + map/starts + current UnitDiscover/Create. Menu-early connect
+  // (connected before frame 0 ⇒ last_frame < 0) keeps the natural first path.
+  const bool late_match_start = external_server.running() &&
+      jbwapi_late_connect::should_reissue_match_start(
+          external_server.client_needs_match_start(), last_frame);
+  if (late_match_start) {
+    snapshot->reset_unit_history_for_match_start();
+    if (log_file) {
+      std::fprintf(log_file,
+          "{\"stage\":\"jbwapi_late_connect_match_start\",\"revision\":\"%s\",\"frame\":%d,"
+          "\"last_frame\":%d}\n",
+          jbwapi_server::revision, frame, last_frame);
+      std::fflush(log_file);
+    }
+  }
+  if (!snapshot->update(last_frame < 0 || late_match_start)) return;
 
   if (last_frame < 0) {
     std::fprintf(log_file, "{\"stage\":\"jbwapi_server_skip_pluto\",\"revision\":\"%s\",\"frame\":%d}\n",

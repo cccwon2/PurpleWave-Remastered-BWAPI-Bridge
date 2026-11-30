@@ -4,6 +4,7 @@
 // Reuses Snapshot's GameData fill; does not host Pluto's AIModule.
 // After frame ACK, client unit/game commands are applied via an optional
 // ingress handler (bridge → SCR packets). Handler unset ⇒ log+clear only.
+#include "jbwapi_late_connect.h"
 #include <BWAPI/Client/GameData.h>
 #include <BWAPI/Client/GameTable.h>
 #include <Windows.h>
@@ -11,11 +12,10 @@
 
 namespace jbwapi_server {
 
-// v2_rc12_pipe_auto: per-client auto-detect of 1-byte (JBWAPI) vs 4-byte
-// (C++ BWAPIClient / bwapi-dll-host) pipe codes. Default writes stay 1-byte
-// until the first ACK message size locks the session. Retains rc11 first-frame
-// wait, rc10 events/map, rc9 snapshot, rc8 ID tables, rc7 TrainFighter, rc6 APM.
-inline constexpr const char* revision = "jbwapi_server_v2_rc12_pipe_auto";
+// v2_rc13_late_connect: rematch client that attaches after frame>0 gets a
+// MatchStart first-frame reissue (map/starts + current units). Retains rc12
+// pipe auto-detect, rc11 first-frame wait, rc10 events/map, rc9 snapshot.
+inline constexpr const char* revision = "jbwapi_server_v2_rc13_late_connect";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,
@@ -100,6 +100,12 @@ public:
   // TRUE meaning "available" — that must NOT set connected_ (see check).
   void disconnect_client(FILE* log, const char* reason);
 
+  // True from client connect until a MatchStart-containing frame is ACKed.
+  // Bridge uses this with last_frame >= 0 (see jbwapi_late_connect.h) to
+  // reissue first-frame Snapshot for mid-match attaches. Early menu connect
+  // (last_frame < 0) still uses natural first=true.
+  bool client_needs_match_start() const { return client_needs_match_start_; }
+
   // Register bridge applicator for match-frame client commands. Menu frames
   // never invoke the handler (out of game). Pass nullptr to restore ignore.
   void set_client_ingress_handler(ClientIngressHandler handler, void* user = nullptr);
@@ -124,6 +130,8 @@ private:
   bool table_slot_published_ = false;
   // True from client connect until the next frame_done wait completes/fails.
   bool first_frame_done_pending_ = false;
+  // True from client connect until a MatchStart frame is successfully published.
+  bool client_needs_match_start_ = false;
   // Per-connection wire size; resets to default_pipe_code_bytes on disconnect.
   DWORD pipe_code_bytes_ = default_pipe_code_bytes;
   bool pipe_code_detected_ = false;

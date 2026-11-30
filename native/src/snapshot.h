@@ -22,6 +22,11 @@ public:
   // Binds an external GameData (shared-memory). Never freed by Snapshot.
   explicit Snapshot(BWAPI::GameData* external);
   bool update(bool first);
+  // Mid-match late connect: clear per-unit history so the next update(first=true)
+  // re-emits MatchStart birth events (UnitCreate/Discover/…) for current units.
+  // Keeps identity slots (pointer/ids) stable for shared-memory unit indices.
+  // Inline so offline contract tests can call it without linking snapshot.cpp.
+  void reset_unit_history_for_match_start();
   uint32_t raw_unit(int id) const;
   uint32_t unit_handle(int id) const;
   // Team mode: present allied units as neutral (team_view.h). Off in 1v1.
@@ -73,4 +78,22 @@ inline Snapshot::Snapshot() {
 
 inline Snapshot::Snapshot(BWAPI::GameData* external) : data(external) {
   if (!data) throw std::runtime_error("Snapshot external GameData is null");
+}
+
+inline void Snapshot::reset_unit_history_for_match_start() {
+  // New JBWAPI client never saw prior Discover/Create. Treat every unit as
+  // never-accessible so emit_accessible_primary fires the full birth sequence.
+  for (auto& e : entries) {
+    e.accessible = false;
+    e.seen = false;
+    e.alive = false;
+    e.was_alive = false;
+    e.was_visible = false;
+    e.was_completed = false;
+    e.last_type = -1;
+    e.last_player = -1;
+    e.nuke_detected = false;
+    e.last_damage_frame = -1;
+  }
+  player_left_prev = {};
 }
