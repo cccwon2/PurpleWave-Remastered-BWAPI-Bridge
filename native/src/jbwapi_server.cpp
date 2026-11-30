@@ -1,3 +1,4 @@
+#include "jbwapi_late_connect.h"
 #include "jbwapi_server.h"
 #include <BWAPI.h>
 #include <cstdio>
@@ -414,9 +415,12 @@ bool Server::frame_has_match_start() const {
   return false;
 }
 
-DWORD Server::frame_done_wait_ms(bool allow_first_frame_extension) const {
-  if (allow_first_frame_extension) return first_frame_client_wait_ms;
-  return config_.client_wait_ms;
+DWORD Server::frame_done_wait_ms(bool first_frame_done_pending, bool has_match_start,
+                                 bool client_needs_match_start) const {
+  return static_cast<DWORD>(jbwapi_late_connect::select_frame_done_wait_ms(
+      first_frame_done_pending, has_match_start, client_needs_match_start,
+      static_cast<unsigned>(config_.client_wait_ms),
+      static_cast<unsigned>(first_frame_client_wait_ms)));
 }
 
 void Server::service_menu(FILE* log) {
@@ -429,9 +433,12 @@ void Server::service_menu(FILE* log) {
     disconnect_client(log, "menu_frame_ready_write_failed");
     return;
   }
-  const bool extend_first = first_frame_done_pending_;
-  const DWORD wait_ms = frame_done_wait_ms(extend_first);
-  first_frame_done_pending_ = false;
+  // Menu ACK is fast; if the client still needs MatchStart, keep
+  // first_frame_done_pending_ so the late/first MatchStart publish retains
+  // the long BWEM budget (do not burn it on an out-of-game handshake).
+  const bool extend_first = first_frame_done_pending_ && !client_needs_match_start_;
+  const DWORD wait_ms = frame_done_wait_ms(extend_first, false, false);
+  if (!client_needs_match_start_) first_frame_done_pending_ = false;
   if (!read_frame_code(1, wait_ms, log, "menu_frame_done")) {
     disconnect_client(log, "menu_frame_done_timeout_or_drop");
     return;
@@ -574,17 +581,19 @@ bool Server::publish_frame(FILE* log) {
     disconnect_client(log, "frame_ready_write_failed");
     return false;
   }
-  // BWEM / onStart can exceed default_client_wait_ms on MatchStart or the first
-  // ACK after connect; later frames keep the configured (default 3s) deadline.
-  const bool extend_first = first_frame_done_pending_ || frame_has_match_start();
-  const DWORD wait_ms = frame_done_wait_ms(extend_first);
+  // BWEM / onStart can exceed default_client_wait_ms on MatchStart (including
+  // late rematch reissue at frame>0) or the first ACK after connect; later
+  // frames keep the configured (default 3s) deadline.
+  const bool has_match_start = frame_has_match_start();
+  const DWORD wait_ms =
+      frame_done_wait_ms(first_frame_done_pending_, has_match_start, client_needs_match_start_);
   first_frame_done_pending_ = false;
   if (!read_frame_code(1, wait_ms, log, "frame_done")) {
     disconnect_client(log, "frame_done_timeout_or_drop");
     return false;
   }
   // Client has now received MatchStart (or was already past it on this frame).
-  if (frame_has_match_start()) client_needs_match_start_ = false;
+  if (has_match_start) client_needs_match_start_ = false;
   // Observe-only: rate-limited endgame stall fields for Analyze-EndgameStall.ps1.
   // Must not alter ingress, GameData control fields, or apply/clear ordering.
   log_endgame_stall_diag(data_, log);

@@ -12,10 +12,11 @@
 
 namespace jbwapi_server {
 
-// v2_rc13_late_connect: rematch client that attaches after frame>0 gets a
-// MatchStart first-frame reissue (map/starts + current units). Retains rc12
-// pipe auto-detect, rc11 first-frame wait, rc10 events/map, rc9 snapshot.
-inline constexpr const char* revision = "jbwapi_server_v2_rc13_late_connect";
+// v2_rc14_late_matchstart_wait: late-connect MatchStart frame (frame>0 reissue)
+// always uses first_frame_client_wait_ms even after menu burned first_frame
+// pending. Retains rc13 late-connect MatchStart, rc12 pipe auto-detect, rc11
+// first-frame wait, rc10 events/map, rc9 snapshot.
+inline constexpr const char* revision = "jbwapi_server_v2_rc14_late_matchstart_wait";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,
@@ -23,7 +24,9 @@ inline constexpr const char* revision = "jbwapi_server_v2_rc13_late_connect";
 inline constexpr DWORD default_client_wait_ms = 3000;
 // First MatchStart-containing frame (or first frame_done after connect) may
 // spend many seconds in client onStart / BWEM init before ACK.
+// Alias name used in logs / docs: first_frame_wait_ms.
 inline constexpr DWORD first_frame_client_wait_ms = 30000;
+inline constexpr DWORD first_frame_wait_ms = first_frame_client_wait_ms;
 
 // Called after client frame-done ACK, before ingress clear. May read
 // commandCount / unitCommandCount / strings and submit SCR packets.
@@ -151,7 +154,8 @@ private:
   bool write_frame_code(int code);
   bool read_frame_code(int expected, DWORD timeout_ms, FILE* log, const char* stage);
   bool frame_has_match_start() const;
-  DWORD frame_done_wait_ms(bool allow_first_frame_extension) const;
+  DWORD frame_done_wait_ms(bool first_frame_done_pending, bool has_match_start,
+                           bool client_needs_match_start) const;
   void clear_game_table_row();
   int find_table_slot(FILE* log);  // own / empty / dead-stale only; -1 if none
   static bool process_alive(DWORD pid);
