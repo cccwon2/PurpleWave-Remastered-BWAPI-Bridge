@@ -128,12 +128,14 @@ constexpr size_t order_wait = 133;
 constexpr size_t unk86 = 134;
 constexpr size_t attack_notify_timer = 135;
 constexpr size_t previous_unit_id = 136;
-constexpr size_t minimap_draw_counter = 138;
-constexpr size_t minimap_draw_color = 139;
+// Classic BWAPI CUnit lastEventTimer / lastEventColor (0x8A / 0x8B). Color 174
+// + non-zero timer ⇒ UnitData.recentlyAttacked (isUnderAttack). Pluto names kept.
+constexpr size_t minimap_draw_counter = 138;  // lastEventTimer
+constexpr size_t minimap_draw_color = 139;    // lastEventColor
 constexpr size_t unused8c = 140;
 constexpr size_t rank = 142;
 constexpr size_t kills = 143;
-constexpr size_t last_attacking_player = 144;
+constexpr size_t last_attacking_player = 144;  // lastAttackingPlayer
 constexpr size_t secondary_order_wait = 145;
 constexpr size_t ai_spell_flags = 146;
 constexpr size_t order_flags = 147;
