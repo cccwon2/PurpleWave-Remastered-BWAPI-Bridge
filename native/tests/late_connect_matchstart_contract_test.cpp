@@ -1,0 +1,126 @@
+// Contract: rematch late connect at frame > 0 must reissue a first-frame
+// Snapshot (MatchStart + current unit birth events + MatchFrame). Models the
+// bridge path: client_needs_match_start && last_frame >= 0 → reset unit
+// history → update(first=true). No SCR / no named pipes.
+#include "jbwapi_late_connect.h"
+#include "snapshot.h"
+#include "snapshot_events.h"
+#include <BWAPI/EventType.h>
+#include <cstdio>
+#include <vector>
+
+namespace {
+int failures = 0;
+void expect(bool ok, const char* name) {
+  if (!ok) {
+    std::printf("FAIL %s\n", name);
+    ++failures;
+  } else {
+    std::printf("OK %s\n", name);
+  }
+}
+void expect_eq(int got, int want, const char* name) {
+  if (got != want) {
+    std::printf("FAIL %s got=%d want=%d\n", name, got, want);
+    ++failures;
+  } else {
+    std::printf("OK %s=%d\n", name, got);
+  }
+}
+
+struct Ev {
+  BWAPI::EventType::Enum type;
+  int v1;
+  int v2;
+};
+using Log = std::vector<Ev>;
+
+snapshot_events::Emit logger(Log& log) {
+  return [&log](BWAPI::EventType::Enum t, int v1, int v2) { log.push_back({t, v1, v2}); };
+}
+
+bool seq_has(const Log& log, std::initializer_list<BWAPI::EventType::Enum> types) {
+  size_t i = 0;
+  for (auto t : types) {
+    while (i < log.size() && log[i].type != t) ++i;
+    if (i >= log.size()) return false;
+    ++i;
+  }
+  return true;
+}
+}  // namespace
+
+static void test_should_reissue_gate() {
+  using jbwapi_late_connect::should_reissue_match_start;
+  // Menu-early: connected before match → natural first=true (last_frame < 0).
+  expect(!should_reissue_match_start(true, -1), "early connect last_frame<0 no reissue");
+  expect(!should_reissue_match_start(false, -1), "no need + early");
+  // Mid-match late connect.
+  expect(should_reissue_match_start(true, 0), "late at frame0 boundary last_frame>=0");
+  expect(should_reissue_match_start(true, 120), "late at frame>0 reissue");
+  expect(!should_reissue_match_start(false, 120), "already got MatchStart");
+}
+
+static void test_stale_history_without_reset_skips_birth() {
+  // Pre-fix: mid-match entries already was_alive/accessible → no Create/Discover.
+  Log log;
+  auto emit = logger(log);
+  snapshot_events::UnitHistory h{};
+  h.was_alive = true;
+  h.was_accessible = true;
+  h.was_visible = true;
+  h.was_completed = true;
+  h.last_type = 64;  // Probe
+  h.last_player = 0;
+  snapshot_events::UnitFrameState u{3, true, true, true, true, 64, 0};
+  snapshot_events::emit_accessible_primary(u, h, emit);
+  expect(log.empty(), "stale history emits no birth events");
+}
+
+static void test_late_connect_first_frame_events() {
+  // After reset_unit_history_for_match_start, histories look fresh.
+  Log log;
+  auto emit = logger(log);
+  snapshot_events::emit_match_start(emit);
+
+  // Two current units as if reset cleared was_* flags.
+  for (int id : {0, 5}) {
+    snapshot_events::UnitHistory h{};  // all false / -1 — post-reset state
+    snapshot_events::UnitFrameState u{id, true, true, true, true, id == 0 ? 64 : 7, 0};
+    snapshot_events::emit_accessible_primary(u, h, emit);
+    snapshot_events::emit_morph_renegade(u, h, emit);
+    snapshot_events::commit_accessible(h, u);
+    expect(h.was_alive && h.was_accessible, "commit after late birth");
+  }
+  snapshot_events::emit_match_frame(emit);
+
+  expect(log[0].type == BWAPI::EventType::MatchStart, "MatchStart first on late connect");
+  expect(log.back().type == BWAPI::EventType::MatchFrame, "MatchFrame last");
+  expect(seq_has(log, {BWAPI::EventType::UnitCreate, BWAPI::EventType::UnitComplete,
+                       BWAPI::EventType::UnitDiscover, BWAPI::EventType::UnitShow}),
+         "Create→Complete→Discover→Show for current unit");
+  // Both unit ids appear as Create targets.
+  int creates = 0;
+  for (const auto& e : log) {
+    if (e.type == BWAPI::EventType::UnitCreate) ++creates;
+  }
+  expect_eq(creates, 2, "UnitCreate for each current unit");
+}
+
+static void test_reset_clears_entry_info_flags() {
+  Snapshot snap;
+  // No SCR: cannot grow entries via update(); exercise public reset as no-op
+  // on empty, and confirm it remains callable / leaves entry_count stable.
+  expect_eq(static_cast<int>(snap.entry_count()), 0, "fresh snapshot empty");
+  snap.reset_unit_history_for_match_start();
+  expect_eq(static_cast<int>(snap.entry_count()), 0, "reset keeps empty identity table");
+}
+
+int main() {
+  test_should_reissue_gate();
+  test_stale_history_without_reset_skips_birth();
+  test_late_connect_first_frame_events();
+  test_reset_clears_entry_info_flags();
+  std::printf("late_connect_matchstart_contract failures=%d\n", failures);
+  return failures == 0 ? 0 : 1;
+}

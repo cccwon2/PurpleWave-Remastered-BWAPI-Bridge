@@ -114,6 +114,14 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(rematch-mapclear-contract-test)
   add_test(NAME rematch-mapclear-contract COMMAND rematch-mapclear-contract-test)
 
+  # Late rematch connect at frame>0 must reissue MatchStart + unit birth events.
+  add_executable(late-connect-matchstart-contract-test
+      tests/late_connect_matchstart_contract_test.cpp)
+  target_include_directories(late-connect-matchstart-contract-test PRIVATE "${SRC}" "${BW}/include")
+  target_compile_definitions(late-connect-matchstart-contract-test PRIVATE NOMINMAX)
+  jbwapi_msvc_warnings(late-connect-matchstart-contract-test)
+  add_test(NAME late-connect-matchstart-contract COMMAND late-connect-matchstart-contract-test)
+
   # Gameless UnitCommand → legacy packet encoder.
   add_executable(jbwapi-unit-commands-test tests/jbwapi_unit_commands_test.cpp)
   target_include_directories(jbwapi-unit-commands-test PRIVATE "${SRC}")
