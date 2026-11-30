@@ -4,6 +4,8 @@ StarCraft: Remastered에서 BWAPI 4.4 봇(PurpleWave, Stardust, BananaBrain 등 
 
 네이티브 C++ 브리지(`native/` → `pluto-scr.dll`), 원클릭 런처(`scripts/`), GUI·웹 허브·HUD 오버레이·리플레이 분석·리그전·릴리스 도구(`tools/`), 그리고 읽기 전용 연결 진단 Probe가 모두 이 저장소에 통합되어 있습니다. 과거 초기 연동의 출발점이었던 [Pluto-Remastered-v2](https://github.com/cccwon2/Pluto-Remastered-v2) 저장소와 분리되어 단독으로 빌드·실행·배포할 수 있습니다.
 
+> **`pluto-scr.dll` 이름의 유래**: 이 네이티브 브리지는 원래 StarCraft: Remastered에서 Pluto 봇을 구동하기 위해 만든 [Pluto-Remastered-v2](https://github.com/cccwon2/Pluto-Remastered-v2)의 브리지를 출발점으로 삼아 이 저장소에 통합·확장한 것입니다. 현재는 Pluto 전용이 아니라 PurpleWave·Stardust·BananaBrain 등 범용 BWAPI 4.4 봇을 지원하는 JBWAPI 서버 브리지로 동작하지만, 기존 인젝터·런처·도구 스위트와의 호환성을 유지하기 위해 산출물 파일명(`pluto-scr.dll`)을 그대로 사용하고 있습니다.
+
 ## 1. 구조와 현재 상태
 
 ### 구성 요소
