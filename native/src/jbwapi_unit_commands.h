@@ -237,6 +237,18 @@ inline bool is_bwapi_position_sentinel(int x, int y) {
   return x >= 32000 || y >= 32000 || x < 0 || y < 0;
 }
 
+// BWAPI TilePosition sentinels (Build / Build_Addon / Land / Place_COP).
+// None/Invalid/Unknown are all (1000, 1000); valid map tiles are 0..255.
+inline bool is_bwapi_tile_sentinel(int x, int y) {
+  return x < 0 || y < 0 || x >= 1000 || y >= 1000;
+}
+
+// 0x0c place/land packets carry TilePosition (not pixel Position).
+inline bool is_tile_coordinate_uct(int type) {
+  return type == UCT::Build || type == UCT::Build_Addon || type == UCT::Land
+      || type == UCT::Place_COP;
+}
+
 // When the client left sentinel coords but named a target unit, copy that
 // unit's Snapshot position into the command. Returns true if patched.
 inline bool fill_target_position_if_sentinel(Cmd& c, int target_pos_x, int target_pos_y) {
@@ -284,10 +296,12 @@ inline bool command_packet_includes_xy(int type) {
 // ignored bad RC targets (idle-probe loop) or treated sentinel pixels as a
 // far/off-map edge (endgame Attack/Move spam). Train-like cmds are exempt.
 // Bunker Unload_All encodes 0x28 (no xy) even when Cmd still holds None.
+// Build/Land/Place_COP use TilePosition sentinels (1000,1000), not pixels.
 inline bool should_filter_sentinel_xy(const Cmd& c) {
-  if (!is_bwapi_position_sentinel(c.x, c.y)) return false;
   if (c.type == UCT::Unload_All && c.unitType == UT::Terran_Bunker) return false;
-  return command_packet_includes_xy(c.type);
+  if (!command_packet_includes_xy(c.type)) return false;
+  if (is_tile_coordinate_uct(c.type)) return is_bwapi_tile_sentinel(c.x, c.y);
+  return is_bwapi_position_sentinel(c.x, c.y);
 }
 
 inline void put16(std::vector<uint8_t>& b, int v) {
@@ -480,8 +494,11 @@ inline bool should_bypass_filters_for_idle_reengage(const Cmd& c) {
 //   - unit-targeted (Attack_Unit / Gather / RC_Unit / …): zero xy — live
 //     fill_target_position_if_sentinel tracks moving targets every frame and
 //     made byte-identical dedup a no-op after PR #11.
-//   - ground orders (Move / Attack_Move / RC_Position / Build / …): quantize
+//   - pixel ground orders (Move / Attack_Move / RC_Position / …): quantize
 //     xy to kDedupTilePixels so sub-tile micro does not re-flood Select+Command.
+//   - 0x0c place/land (Build / Build_Addon / Land / Place_COP): keep exact
+//     TilePosition — already tile-scale (0..255); 32px quantize collapses a
+//     32×32 tile region into one key and falsely dedups adjacent build sites.
 inline std::vector<uint8_t> make_dedup_fingerprint(const Cmd& c,
                                                    const std::vector<uint8_t>& action) {
   std::vector<uint8_t> fp = action;
@@ -506,11 +523,7 @@ inline std::vector<uint8_t> make_dedup_fingerprint(const Cmd& c,
       quantize_xy(1);
     return fp;
   }
-  // 0x0c place/land: [0x0c][order][x:2][y:2][type:2]
-  if (fp[0] == 0x0c && fp.size() >= 8 && command_packet_includes_xy(c.type)) {
-    quantize_xy(2);
-    return fp;
-  }
+  // 0x0c place/land: [0x0c][order][x:2][y:2][type:2] — TilePosition, leave exact.
   return fp;
 }
 
@@ -527,7 +540,7 @@ struct CommandDeduper {
     int frame = -1;
     int uct = UCT::None;
     int target_index = -1;  // unit target when applicable; else -1
-    int x = 0;              // tile-quantized Build / Build_Addon site
+    int x = 0;              // exact TilePosition for Build / Build_Addon
     int y = 0;
     int extra = -1;         // building / addon type for Build*
   };
@@ -574,10 +587,9 @@ struct CommandDeduper {
       if (is_unit_targeted_uct(uct) && it->second.target_index != target_index)
         return false;
       // Build site / building-type change → admit (retry at new tile or type).
+      // TilePosition is already tile-scale — compare exact x/y (no 32px quantize).
       if (is_build_uct(uct)) {
-        const int qx = quantize_dedup_tile(x);
-        const int qy = quantize_dedup_tile(y);
-        if (qx != it->second.x || qy != it->second.y || extra != it->second.extra)
+        if (x != it->second.x || y != it->second.y || extra != it->second.extra)
           return false;
       }
       const int dt = frame - it->second.frame;
@@ -601,8 +613,8 @@ struct CommandDeduper {
     e.uct = uct;
     e.target_index = is_unit_targeted_uct(uct) ? target_index : -1;
     if (is_build_uct(uct)) {
-      e.x = quantize_dedup_tile(x);
-      e.y = quantize_dedup_tile(y);
+      e.x = x;
+      e.y = y;
       e.extra = extra;
     }
     last_hot[unit_index] = std::move(e);
@@ -672,7 +684,7 @@ inline int tech_order(int tech) {
 }
 
 inline bool is_building_type(int type) {
-  return (type >= 106 && type <= 152) || (type >= 154 && type <= 175) || type == 131;
+  return (type >= 106 && type <= 152) || (type >= 154 && type <= 175);
 }
 
 // Gas buildings (ResourceContainer morph-from-geyser). Attack_Unit → RightClick

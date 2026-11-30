@@ -181,6 +181,12 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(move-then-build-rate-window-test)
   add_test(NAME move-then-build-rate-window COMMAND move-then-build-rate-window-test)
 
+  # Build/Land TilePosition: no 32px quantize; tile sentinel (1000,1000) filtered.
+  add_executable(build-tile-coord-dedup-test tests/build_tile_coord_dedup_test.cpp)
+  target_include_directories(build-tile-coord-dedup-test PRIVATE "${SRC}")
+  jbwapi_msvc_warnings(build-tile-coord-dedup-test)
+  add_test(NAME build-tile-coord-dedup COMMAND build-tile-coord-dedup-test)
+
   # Deterministic fuzz seed=1337, 10k random UnitCommands through encode+translate.
   add_executable(unit-command-fuzz-test tests/unit_command_fuzz_test.cpp)
   target_include_directories(unit-command-fuzz-test PRIVATE "${SRC}")
