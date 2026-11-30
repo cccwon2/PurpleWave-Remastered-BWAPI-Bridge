@@ -247,6 +247,61 @@ static void test_sprite_image_offsets_absent() {
   // No layout::Image — compile-time absence is the gate; runtime size check only.
 }
 
+static void test_recently_attacked_event() {
+  namespace sc = snapshot_convert;
+  expect(sc::recently_attacked_from_event(sc::k_attacked_event_color, 1),
+         "color 174 + timer>0");
+  expect(sc::recently_attacked_from_event(sc::k_attacked_event_color, 48),
+         "color 174 + timer mid-window");
+  expect(!sc::recently_attacked_from_event(sc::k_attacked_event_color, 0),
+         "color 174 + timer 0 clears");
+  expect(!sc::recently_attacked_from_event(17, 20), "train/morph color not attack");
+  expect(!sc::recently_attacked_from_event(0, 0), "idle event");
+  // Event path preferred when have_event_fields.
+  expect(sc::compute_recently_attacked(true, sc::k_attacked_event_color, 5, 100, -1),
+         "compute prefers event");
+  expect(!sc::compute_recently_attacked(true, sc::k_attacked_event_color, 0, 100, 99),
+         "event timer 0 wins over fresh damage frame");
+}
+
+// Offline: HP/shield drop turns recentlyAttacked on; clears after 48-frame window.
+static void test_recently_attacked_damage_window() {
+  namespace sc = snapshot_convert;
+  expect_eq(sc::k_under_attack_window_frames, 48, "window 48");
+  expect(sc::hp_or_shield_dropped(100, 80, 50, 50), "HP drop");
+  expect(sc::hp_or_shield_dropped(100, 100, 50, 30), "shield drop");
+  expect(!sc::hp_or_shield_dropped(80, 100, 30, 50), "heal not drop");
+  expect(!sc::hp_or_shield_dropped(100, 100, 50, 50), "unchanged");
+
+  int last = -1;
+  last = sc::bump_last_damage_frame(/*frame=*/10, last, /*had_prior=*/true,
+                                    100, 90, 40, 40);
+  expect_eq(last, 10, "bump on HP drop");
+  expect(sc::recently_attacked_from_damage(10, last), "on at damage frame");
+  expect(sc::recently_attacked_from_damage(10 + 47, last), "still on at +47");
+  expect(!sc::recently_attacked_from_damage(10 + 48, last), "clears at +48");
+  expect(!sc::recently_attacked_from_damage(10 + 100, last), "stays clear later");
+
+  // No prior snapshot (new unit / rematch): spawn HP must not arm the window.
+  last = sc::bump_last_damage_frame(0, -1, /*had_prior=*/false, 0, 100, 0, 50);
+  expect_eq(last, -1, "new unit no false damage");
+  expect(!sc::recently_attacked_from_damage(0, last), "new unit not under attack");
+
+  // Rematch clear: last_damage_frame reset to -1.
+  expect(!sc::recently_attacked_from_damage(5, -1), "rematch cleared");
+
+  // Damage-only compute path (no event fields).
+  last = sc::bump_last_damage_frame(20, -1, true, 200, 150, 100, 80);
+  expect(sc::compute_recently_attacked(false, 0, 0, 20, last), "damage path on");
+  expect(!sc::compute_recently_attacked(false, 0, 0, 20 + 48, last),
+         "damage path clears after window");
+
+  // UnitData.recentlyAttacked is the shared-memory bit isUnderAttack reads.
+  BWAPI::UnitData u{};
+  u.recentlyAttacked = true;
+  expect(u.recentlyAttacked, "UnitData.recentlyAttacked writable");
+}
+
 int main() {
   test_layout_constants();
   test_ceil256();
@@ -257,6 +312,8 @@ int main() {
   test_is_attack_frame_anim();
   test_is_attack_frame_multi_frame_anim();
   test_sprite_image_offsets_absent();
+  test_recently_attacked_event();
+  test_recently_attacked_damage_window();
   std::printf("snapshot_conversion failures=%d\n", failures);
   return failures == 0 ? 0 : 1;
 }

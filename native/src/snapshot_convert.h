@@ -200,4 +200,44 @@ inline bool compute_is_attack_frame(bool starting_attack, bool have_primary_anim
   return starting_attack;
 }
 
+// ---- isUnderAttack / recentlyAttacked (UnitData has no isUnderAttack field) ----
+// BWAPI UnitImpl::isUnderAttack() returns self->recentlyAttacked.
+// UnitUpdate.cpp: recentlyAttacked = lastEventColor==174 ? lastEventTimer!=0 : false.
+// Classic CUnit lastEventTimer/Color are at 0x8A/0x8B (scr_layout minimap_draw_*).
+constexpr std::uint8_t k_attacked_event_color = 174;
+// Approx Brood War attack-flash window when synthesizing from HP/shield drops.
+constexpr int k_under_attack_window_frames = 48;
+
+inline bool recently_attacked_from_event(std::uint8_t last_event_color,
+                                         std::uint8_t last_event_timer) {
+  return last_event_color == k_attacked_event_color && last_event_timer != 0;
+}
+
+inline bool hp_or_shield_dropped(int prev_hp, int hp, int prev_shields, int shields) {
+  return hp < prev_hp || shields < prev_shields;
+}
+
+// last_damage_frame < 0 ⇒ never damaged this match / rematch-cleared.
+inline bool recently_attacked_from_damage(int frame, int last_damage_frame,
+                                          int window = k_under_attack_window_frames) {
+  if (last_damage_frame < 0 || window <= 0) return false;
+  const int dt = frame - last_damage_frame;
+  return dt >= 0 && dt < window;
+}
+
+inline int bump_last_damage_frame(int frame, int last_damage_frame, bool had_prior,
+                                  int prev_hp, int hp, int prev_shields, int shields) {
+  if (had_prior && hp_or_shield_dropped(prev_hp, hp, prev_shields, shields))
+    return frame;
+  return last_damage_frame;
+}
+
+// Prefer SCR lastEvent* when available; otherwise HP/shield drop window.
+inline bool compute_recently_attacked(bool have_event_fields, std::uint8_t color,
+                                      std::uint8_t timer, int frame,
+                                      int last_damage_frame) {
+  if (have_event_fields) return recently_attacked_from_event(color, timer);
+  return recently_attacked_from_damage(frame, last_damage_frame);
+}
+
 }  // namespace snapshot_convert

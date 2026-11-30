@@ -52,6 +52,8 @@ private:
     int last_type = -1;
     int last_player = -1;
     bool nuke_detected = false;
+    // Frame of last HP/shield drop for isUnderAttack window; -1 = none / rematch.
+    int last_damage_frame = -1;
   };
   std::vector<Entry> entries;
   std::unordered_map<uint64_t,int> ids;

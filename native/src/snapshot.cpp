@@ -183,12 +183,17 @@ bool Snapshot::update(bool first) {
           e.last_type,e.last_player,e.nuke_detected};
       snapshot_events::emit_leave({},hist,static_cast<int>(id),e.alive,emit);
       data->units[id].exists=false;
+      data->units[id].recentlyAttacked=false;
       e.accessible=false; e.was_visible=false;
       e.nuke_detected=hist.nuke_detected;
+      e.last_damage_frame=-1;
     }
     // Fog-only alive units: mark was_alive so later Discover skips UnitCreate.
     if (e.alive && !e.seen) e.was_alive=true;
-    else if (!e.alive) { e.was_alive=false; e.nuke_detected=false; }
+    else if (!e.alive) {
+      e.was_alive=false; e.nuke_detected=false; e.last_damage_frame=-1;
+      data->units[id].recentlyAttacked=false;
+    }
   }
   if (first) data->initialUnitCount=static_cast<int>(entries.size());
   // BWAPI always appends MatchFrame (including the MatchStart frame).
@@ -452,6 +457,22 @@ void Snapshot::update_unit(int id) {
   d.isAttackFrame=snapshot_convert::compute_is_attack_frame(
       d.isStartingAttack, /*have_primary_anim=*/false, /*primary_anim=*/0);
   d.buttonset=word(U::buttons);
+  // isUnderAttack ← UnitData.recentlyAttacked (JBWAPI/BWAPI). Prefer SCR
+  // lastEventColor/Timer (layout minimap_draw_*); also keep a 48-frame window
+  // from HP/shield drops so Remaster still lights under-attack if event bytes
+  // disagree. New units: old.exists false ⇒ no false drop; rematch recreates
+  // Snapshot (Entry.last_damage_frame defaults -1).
+  {
+    auto& e=entries[static_cast<size_t>(id)];
+    e.last_damage_frame=snapshot_convert::bump_last_damage_frame(
+        data->frameCount,e.last_damage_frame,old.exists!=0,
+        old.hitPoints,d.hitPoints,old.shields,d.shields);
+    const bool from_event=snapshot_convert::recently_attacked_from_event(
+        byte(U::minimap_draw_color),byte(U::minimap_draw_counter));
+    const bool from_damage=snapshot_convert::recently_attacked_from_damage(
+        data->frameCount,e.last_damage_frame);
+    d.recentlyAttacked=from_event||from_damage;
+  }
 }
 void Snapshot::update_bullets() {
   // SCR 13515 first-active bullet pointer is not yet in scr_profile — clear so
