@@ -6,6 +6,7 @@
 // Pure C++ (no Windows). Unit refs use BWAPI id + 1 (0 = null), matching
 // opening/encode.h. Type-dependent special cases (Carrier/Reaver/Train morph)
 // use optional unitType / targetType from GameData.units[].type.
+#include <cstddef>
 #include <cstdint>
 #include <unordered_map>
 #include <utility>

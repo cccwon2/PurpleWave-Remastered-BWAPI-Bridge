@@ -236,4 +236,40 @@ if(BUILD_TESTING)
     jbwapi_msvc_warnings(jbwapi-server-mock-test)
     add_test(NAME jbwapi-server-mock-ipc COMMAND jbwapi-server-mock-test)
   endif()
+
+  # Standalone-include checks: each platform-independent header must compile
+  # alone (no transitive includes from other TUs). Catches missing
+  # <cstddef>/<cstdint>/… before MSVC. Skip Windows-only headers
+  # (file_hash.h, jbwapi_server.h, scr_profile_13515_x86.h).
+  set(JBWAPI_STANDALONE_HEADERS
+    commands.h
+    isattackframe_diag.h
+    jbwapi_late_connect.h
+    jbwapi_unit_commands.h
+    native_fault.h
+    native_fault_layout.h
+    pluto_bindings.h
+    scr_layout.h
+    session.h
+    snapshot_map.h
+    team_view.h
+    unit_commands_result_log.h
+    worker_timing.h)
+  set(JBWAPI_STANDALONE_BWAPI_HEADERS
+    snapshot.h
+    snapshot_convert.h
+    snapshot_events.h)
+  foreach(hdr IN LISTS JBWAPI_STANDALONE_HEADERS JBWAPI_STANDALONE_BWAPI_HEADERS)
+    get_filename_component(stem "${hdr}" NAME_WE)
+    set(tu "${CMAKE_CURRENT_SOURCE_DIR}/tests/standalone_include/${stem}.cpp")
+    set(tgt "standalone-include-${stem}")
+    add_executable(${tgt} "${tu}")
+    target_include_directories(${tgt} PRIVATE "${SRC}")
+    if(hdr IN_LIST JBWAPI_STANDALONE_BWAPI_HEADERS)
+      target_include_directories(${tgt} PRIVATE "${BW}/include")
+      target_compile_definitions(${tgt} PRIVATE NOMINMAX)
+    endif()
+    jbwapi_msvc_warnings(${tgt})
+    add_test(NAME standalone-include-${stem} COMMAND ${tgt})
+  endforeach()
 endif()
