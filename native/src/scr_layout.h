@@ -269,23 +269,24 @@ constexpr size_t provided = 0;
 constexpr size_t used = 48;
 constexpr size_t max = 96;
 }
-// BW::CBullet (112 bytes, classic CBullet.h). Remaster first-active pointer is
-// NOT in scr_profile_13515_x86.h — Case B: Snapshot clears GameData.bullets and
-// only PLUTO_DIAG_BULLETS=1 dumps candidates (see bullets_diag.h). Do not invent
-// a pool VA here.
+// BW::CBullet (112 / 0x70 bytes). Classic 1.16.1 offsets verified on SCR via
+// PR #66 bullets diag (first_free_bullet slot_rva 0x00b94a4c). Live fill:
+// bullets_reader resolves first_active_bullet near that slot. PLUTO_DIAG_BULLETS
+// remains discovery-only.
 namespace Bullet {
 constexpr size_t size = 112;
 constexpr size_t prev = 0;
 constexpr size_t next = 4;
 constexpr size_t exists = 8;
 constexpr size_t sprite = 12;
-constexpr size_t position = 40;
-constexpr size_t current_speed = 64;
-constexpr size_t current_direction = 74;
-constexpr size_t player = 76;
-constexpr size_t attack_target = 88;
-constexpr size_t weapon_type = 96;
-constexpr size_t remove_timer = 97;
-constexpr size_t source_unit = 100;
+constexpr size_t current_direction = 0x21;
+constexpr size_t position = 0x28;
+constexpr size_t velocity_x = 0x38;
+constexpr size_t velocity_y = 0x3C;
+constexpr size_t player = 0x4C;
+constexpr size_t attack_target = 0x58;
+constexpr size_t weapon_type = 0x60;
+constexpr size_t remove_timer = 0x61;
+constexpr size_t source_unit = 0x64;
 }
 }

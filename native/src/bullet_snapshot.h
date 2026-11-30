@@ -1,9 +1,8 @@
 #pragma once
 // Platform-independent raw CBullet bytes → BWAPI::BulletData / GameData::bullets[100].
 // Field offsets: classic BW::CBullet.h (112 bytes) — same authority as layout::Bullet
-// and snapshot_convert. No SCR process reads here; Snapshot / diag supply bytes and
-// already-resolved unit IDs. Live Remaster first-active bullet VA is unbound
-// (Case B): callers keep GameData::bullets empty until a verified pool bind exists.
+// and snapshot_convert (vel@0x38/0x3C, direction@0x21). No SCR process reads here;
+// Snapshot / bullets_reader supply bytes and already-resolved unit IDs.
 #include "snapshot_convert.h"
 #include <BWAPI/Client/BulletData.h>
 #include <cstddef>

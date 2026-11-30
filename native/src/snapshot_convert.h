@@ -76,19 +76,21 @@ inline void fill_fighter_counts_from_cunit(BWAPI::UnitData& d, int unit_type,
                       cunit[k_carrier_out_hanger_count]);
 }
 
-// Minimal CBullet field view (BW::CBullet, 112 bytes). Offsets match CBullet.h.
+// Minimal CBullet field view (BW::CBullet, 112 bytes). Offsets: classic 1.16.1
+// CBullet.h verified against SCR via PR #66 bullets diag (vel@0x38/0x3C,
+// currentDirection@0x21).
 struct CBulletView {
   std::uint32_t exists = 0;       // +0x08
   std::uint32_t sprite = 0;       // +0x0C
   std::uint16_t position_x = 0;   // +0x28
   std::uint16_t position_y = 0;   // +0x2A
-  std::int32_t velocity_x = 0;    // +0x40
-  std::int32_t velocity_y = 0;    // +0x44
-  std::uint8_t player = 0;       // +0x4C
+  std::int32_t velocity_x = 0;    // +0x38 (fixed / 256)
+  std::int32_t velocity_y = 0;    // +0x3C
+  std::uint8_t player = 0;        // +0x4C
   std::uint16_t type = 0;         // flingy at +0x24; BWAPI BulletType uses weapon — see note
   std::uint8_t weapon_type = 0;   // +0x60 (BWAPI BulletImpl maps type from this)
   std::uint8_t remove_timer = 0;  // +0x61
-  std::uint8_t current_direction = 0;  // +0x4A
+  std::uint8_t current_direction = 0;  // +0x21 (currentDirection1)
   std::uint16_t target_pos_x = 0; // attackTarget.pt +0x58
   std::uint16_t target_pos_y = 0; // +0x5A
   std::uint32_t target_unit = 0;  // +0x5C
@@ -110,11 +112,11 @@ inline CBulletView parse_cbullet(const std::uint8_t* b) {
   v.exists = rd32(0x08);
   v.sprite = rd32(0x0C);
   v.type = rd16(0x24);  // flingy id in shared header; fill uses weapon_type
+  v.current_direction = b[0x21];
   v.position_x = rd16(0x28);
   v.position_y = rd16(0x2A);
-  v.velocity_x = rd32s(0x40);
-  v.velocity_y = rd32s(0x44);
-  v.current_direction = b[0x4A];
+  v.velocity_x = rd32s(0x38);
+  v.velocity_y = rd32s(0x3C);
   v.player = b[0x4C];
   v.target_pos_x = rd16(0x58);
   v.target_pos_y = rd16(0x5A);

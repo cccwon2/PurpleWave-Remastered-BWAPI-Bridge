@@ -1,7 +1,9 @@
 // Offline GameData::bullets[100] mapping contracts (no SCR).
 #include "bullet_snapshot.h"
 #include "bullets_diag.h"
+#include "bullets_reader.h"
 #include "scr_layout.h"
+#include "snapshot_convert.h"
 #include <BWAPI/Client/BulletData.h>
 #include <BWAPI/Client/GameData.h>
 #include <cstdio>
@@ -51,11 +53,11 @@ static std::vector<std::uint8_t> make_raw_bullet(std::uint32_t source, std::uint
                                                  std::uint8_t weapon, std::uint8_t timer) {
   std::vector<std::uint8_t> raw(bullet_snapshot::k_cbullet_size, 0);
   raw[0x08] = 1;  // exists
+  raw[0x21] = 64;  // currentDirection1 → angle 0
   raw[0x28] = static_cast<std::uint8_t>(x & 0xff);
   raw[0x29] = static_cast<std::uint8_t>((x >> 8) & 0xff);
   raw[0x2A] = static_cast<std::uint8_t>(y & 0xff);
   raw[0x2B] = static_cast<std::uint8_t>((y >> 8) & 0xff);
-  raw[0x4A] = 64;  // direction → angle 0
   raw[0x4C] = 1;   // player
   raw[0x60] = weapon;
   raw[0x61] = timer;
@@ -138,6 +140,7 @@ static void test_gamedata_bullets_array() {
 static void test_layout_matches_hypothesis() {
   expect_eq(static_cast<int>(layout::Bullet::size),
             static_cast<int>(bullet_snapshot::k_cbullet_size), "size 112");
+  expect_eq(static_cast<int>(layout::Bullet::size), 0x70, "size 0x70");
   expect_eq(static_cast<int>(layout::Bullet::weapon_type),
             static_cast<int>(bullets_diag::Hyp::weapon_type), "weapon offs");
   expect_eq(static_cast<int>(layout::Bullet::remove_timer),
@@ -145,6 +148,98 @@ static void test_layout_matches_hypothesis() {
   expect_eq(static_cast<int>(layout::Bullet::source_unit),
             static_cast<int>(bullets_diag::Hyp::source_unit), "source offs");
   expect_eq(static_cast<int>(layout::Bullet::attack_target), 88, "attackTarget union");
+  expect_eq(static_cast<int>(layout::Bullet::current_direction), 0x21, "direction 0x21");
+  expect_eq(static_cast<int>(layout::Bullet::velocity_x), 0x38, "vel_x 0x38");
+  expect_eq(static_cast<int>(layout::Bullet::velocity_y), 0x3C, "vel_y 0x3C");
+}
+
+static void test_reader_parse_112_and_unit_map() {
+  expect_eq(static_cast<int>(bullets_reader::k_cbullet_size), 112, "reader size 112");
+  expect_eq(static_cast<int>(bullets_reader::k_first_free_bullet_rva), 0x00b94a4c,
+            "free slot rva");
+
+  std::vector<std::uint8_t> raw(112, 0);
+  raw[0x08] = 1;
+  raw[0x0C] = 0x10;  // sprite lo (non-zero for head gate)
+  raw[0x21] = 64;
+  raw[0x28] = 10;
+  raw[0x2A] = 20;
+  // velocity 512,256 → 2.0, 1.0
+  raw[0x38] = 0;
+  raw[0x39] = 2;
+  raw[0x3C] = 0;
+  raw[0x3D] = 1;
+  raw[0x4C] = 2;
+  raw[0x60] = 7;
+  raw[0x61] = 9;
+  const std::uint32_t src_ptr = 0x11110000u;
+  const std::uint32_t tgt_ptr = 0x22220000u;
+  for (int i = 0; i < 4; ++i) {
+    raw[0x64 + i] = static_cast<std::uint8_t>((src_ptr >> (8 * i)) & 0xff);
+    raw[0x5C + i] = static_cast<std::uint8_t>((tgt_ptr >> (8 * i)) & 0xff);
+  }
+
+  expect(bullets_reader::head_node_looks_active(raw.data(), raw.size()), "head active");
+  const auto v = bullets_reader::parse_cbullet_verified(raw.data(), raw.size());
+  expect_eq(static_cast<int>(v.exists), 1, "verified exists");
+  expect_eq(v.position_x, 10, "verified x");
+  expect_eq(v.position_y, 20, "verified y");
+  expect_eq(v.velocity_x, 512, "verified vel_x");
+  expect_eq(v.velocity_y, 256, "verified vel_y");
+  expect_eq(static_cast<int>(v.current_direction), 64, "verified dir");
+  expect_eq(static_cast<int>(v.weapon_type), 7, "verified weapon");
+  expect(v.source_unit == src_ptr, "verified source ptr");
+  expect(v.target_unit == tgt_ptr, "verified target ptr");
+
+  // Align with snapshot_convert parse (same offsets).
+  const auto v2 = snapshot_convert::parse_cbullet(raw.data());
+  expect_eq(v2.velocity_x, 512, "convert vel_x");
+  expect_eq(static_cast<int>(v2.current_direction), 64, "convert dir");
+
+  BWAPI::BulletData out{};
+  snapshot_convert::fill_bullet_data(out, 0, v, 5, 6, /*self=*/0);
+  expect(out.velocityX == 2.0, "fill velX 512/256");
+  expect(out.velocityY == 1.0, "fill velY 256/256");
+  expect(out.angle == 0.0, "fill angle 0");
+
+  const int mapped = bullets_reader::map_unit_id(src_ptr, [](std::uint32_t p) -> int {
+    return p == 0x11110000u ? 42 : -1;
+  });
+  expect_eq(mapped, 42, "unit ptr map hit");
+  expect_eq(bullets_reader::map_unit_id(0, [](std::uint32_t) { return 1; }), -1,
+            "null ptr → -1");
+  expect_eq(bullets_reader::map_unit_id(0x9999u, [](std::uint32_t) { return -3; }), -1,
+            "unknown → -1");
+}
+
+static void test_reader_stride_and_slot_order() {
+  expect(bullets_reader::node_stride_ok(0x1000u, 0x1000u + 0x70u), "stride 0x70");
+  expect(bullets_reader::node_stride_ok(0x1000u, 0x1000u + 0xE0u), "stride 2*0x70");
+  expect(!bullets_reader::node_stride_ok(0x1000u, 0x1004u), "bad stride");
+  expect(!bullets_reader::node_stride_ok(0, 0x1070u), "zero not ok");
+
+  const std::uint32_t chain_ok[] = {0xA000u, 0xA070u, 0xA0E0u};
+  expect_eq(bullets_reader::validate_active_chain(chain_ok, 3, 100), 3, "chain stride ok");
+  const std::uint32_t chain_bad[] = {0xA000u, 0xA004u};
+  expect_eq(bullets_reader::validate_active_chain(chain_bad, 2, 100), 0, "chain bad stride");
+  const std::uint32_t chain_cycle[] = {0xA000u, 0xA070u, 0xA000u};
+  expect_eq(bullets_reader::validate_active_chain(chain_cycle, 3, 100), 0, "chain cycle");
+
+  int deltas[16]{};
+  const int n = bullets_reader::ordered_slot_deltas(deltas, 16);
+  // ±0x20 step 4 excluding 0 → 16 candidates (±4..±0x20).
+  expect_eq(n, 16, "16 deltas in ±0x20");
+  expect_eq(deltas[0], -0x08, "prefer -8");
+  expect_eq(deltas[1], +0x08, "prefer +8");
+  expect_eq(deltas[2], -0x04, "then -4");
+  expect_eq(deltas[3], +0x04, "then +4");
+  expect_eq(deltas[n - 2], -0x20, "ends with -0x20");
+  expect_eq(deltas[n - 1], +0x20, "ends with +0x20");
+  bool saw_zero = false;
+  for (int i = 0; i < n; ++i) {
+    if (deltas[i] == 0) saw_zero = true;
+  }
+  expect(!saw_zero, "exclude self/0");
 }
 
 static void test_diag_helpers() {
@@ -226,6 +321,8 @@ int main() {
   test_fill_from_raw_list_resolve();
   test_gamedata_bullets_array();
   test_layout_matches_hypothesis();
+  test_reader_parse_112_and_unit_map();
+  test_reader_stride_and_slot_order();
   test_diag_helpers();
   test_data_scan_match_helpers();
   if (failures) {
