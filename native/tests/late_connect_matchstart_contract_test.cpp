@@ -61,6 +61,35 @@ static void test_should_reissue_gate() {
   expect(!should_reissue_match_start(false, 120), "already got MatchStart");
 }
 
+static void test_late_matchstart_frame_selects_first_frame_wait() {
+  using jbwapi_late_connect::is_late_connect_match_start_frame;
+  using jbwapi_late_connect::select_frame_done_wait_ms;
+  using jbwapi_late_connect::should_reissue_match_start;
+  constexpr unsigned client_wait_ms = 3000;
+  constexpr unsigned first_frame_wait_ms = 30000;
+
+  // frame>0 late rematch: needs MatchStart + this publish carries MatchStart.
+  // Menu may already have cleared first_frame_done_pending_ (false here).
+  expect(should_reissue_match_start(true, 50), "gate true at frame>0");
+  expect(is_late_connect_match_start_frame(true, true), "late MatchStart frame");
+  expect_eq(static_cast<int>(select_frame_done_wait_ms(
+                /*first_frame_done_pending=*/false,
+                /*frame_has_match_start=*/true,
+                /*client_needs_match_start=*/true, client_wait_ms, first_frame_wait_ms)),
+            static_cast<int>(first_frame_wait_ms),
+            "late MatchStart frame uses first_frame_wait_ms");
+
+  // After that ACK: needs cleared, no MatchStart on later frames → client_wait.
+  expect_eq(static_cast<int>(select_frame_done_wait_ms(false, false, false, client_wait_ms,
+                                                       first_frame_wait_ms)),
+            static_cast<int>(client_wait_ms), "post-MatchStart frames use client_wait_ms");
+
+  // first_frame_done_pending alone still extends (connect before MatchStart fill).
+  expect_eq(static_cast<int>(select_frame_done_wait_ms(true, false, true, client_wait_ms,
+                                                       first_frame_wait_ms)),
+            static_cast<int>(first_frame_wait_ms), "pending first-frame wait extends");
+}
+
 static void test_stale_history_without_reset_skips_birth() {
   // Pre-fix: mid-match entries already was_alive/accessible → no Create/Discover.
   Log log;
@@ -118,6 +147,7 @@ static void test_reset_clears_entry_info_flags() {
 
 int main() {
   test_should_reissue_gate();
+  test_late_matchstart_frame_selects_first_frame_wait();
   test_stale_history_without_reset_skips_birth();
   test_late_connect_first_frame_events();
   test_reset_clears_entry_info_flags();

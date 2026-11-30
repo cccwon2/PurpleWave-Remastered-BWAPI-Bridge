@@ -265,6 +265,12 @@ int main() {
       "late-connect gate true when last_frame>=0");
   expect(!jbwapi_late_connect::should_reissue_match_start(server.client_needs_match_start(), -1),
       "early-connect gate false when last_frame<0");
+  // Menu must not burn first_frame pending while MatchStart is still owed.
+  expect(jbwapi_late_connect::select_frame_done_wait_ms(
+             /*first_pending=*/true, /*has_ms=*/true, /*needs=*/true,
+             jbwapi_server::default_client_wait_ms, jbwapi_server::first_frame_wait_ms) ==
+             jbwapi_server::first_frame_wait_ms,
+         "late MatchStart frame selects first_frame_wait_ms");
   server.game_data()->isInGame = true;
   server.game_data()->frameCount = 1;
   server.game_data()->eventCount = 1;
