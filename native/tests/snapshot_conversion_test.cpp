@@ -2,6 +2,7 @@
 // Mirrors bwapi/bwapi UnitUpdate.cpp + CUnit.h / CBullet.h / Client *Data.h.
 #include "snapshot_convert.h"
 #include "scr_layout.h"
+#include "isattackframe_diag.h"
 #include <BWAPI/Client/BulletData.h>
 #include <BWAPI/Client/PlayerData.h>
 #include <BWAPI/Client/UnitData.h>
@@ -245,6 +246,27 @@ static void test_sprite_image_offsets_absent() {
   expect(layout::Sprite::version_specific == 20, "Sprite.version_specific @20");
   expect(layout::Sprite::size == 40, "Sprite size 40");
   // No layout::Image — compile-time absence is the gate; runtime size check only.
+  expect(isattackframe_diag::k_cand_lo == layout::Sprite::version_specific,
+         "diag cand_lo matches version_specific");
+  expect(isattackframe_diag::k_sprite_bytes == layout::Sprite::size,
+         "diag sprite_bytes matches Sprite::size");
+}
+
+static void test_isattackframe_diag_helpers() {
+  namespace d = isattackframe_diag;
+  expect(d::is_target_unit_type(BWAPI::UnitTypes::Enum::Protoss_Zealot), "Zealot");
+  expect(d::is_target_unit_type(BWAPI::UnitTypes::Enum::Protoss_Dragoon), "Dragoon");
+  expect(d::is_target_unit_type(BWAPI::UnitTypes::Enum::Hero_Fenix_Zealot),
+         "Fenix Zealot");
+  expect(d::is_target_unit_type(BWAPI::UnitTypes::Enum::Hero_Fenix_Dragoon),
+         "Fenix Dragoon");
+  expect(!d::is_target_unit_type(BWAPI::UnitTypes::Enum::Protoss_Probe), "Probe not");
+  expect(!d::is_target_unit_type(BWAPI::UnitTypes::Enum::Terran_Marine), "Marine not");
+  expect(d::is_attack_start(/*gcd=*/15, /*ogcd=*/0, /*acd=*/0, /*oacd=*/0),
+         "ground CD rise");
+  expect(d::is_attack_start(0, 0, 22, 0), "air CD rise");
+  expect(!d::is_attack_start(10, 10, 5, 5), "no CD rise");
+  expect(!d::is_attack_start(5, 10, 3, 8), "CD falling not start");
 }
 
 static void test_recently_attacked_event() {
@@ -312,6 +334,7 @@ int main() {
   test_is_attack_frame_anim();
   test_is_attack_frame_multi_frame_anim();
   test_sprite_image_offsets_absent();
+  test_isattackframe_diag_helpers();
   test_recently_attacked_event();
   test_recently_attacked_damage_window();
   std::printf("snapshot_conversion failures=%d\n", failures);

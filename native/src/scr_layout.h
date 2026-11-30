@@ -249,6 +249,15 @@ constexpr size_t version_specific = 20;
 }
 // No layout::Image / CImage::anim: SCR 13515 primary-image + iscript anim
 // offsets are not verified in this tree (EUD "Primary Image" is SCR-unsupported).
+//
+// Phase-2 diag (implemented, env-gated): PLUTO_DIAG_ISATTACKFRAME=1 enables
+// isattackframe_diag dumps to bridge.log on Zealot/Dragoon attack start:
+//   1) unit→sprite via Flingy::sprite @12 (verified); abort if sprite==0.
+//   2) dump Sprite[0,40) hex (IsBadReadPtr + SEH-guarded).
+//   3) each aligned u32 in [20,40) as candidate image ptr → dump ~128 front bytes.
+//   4) correlate idle→GndAttkInit(0x02)→GndAttkRpt(0x05) for CImage::anim /
+//      mainGraphic; then add named offsets here and wire Snapshot.
+// Cap ≤32 dumps. Classic @0x18 is NOT a default. Unset env → zero overhead.
 namespace Player {
 constexpr size_t size = 36;
 constexpr size_t id = 0;
