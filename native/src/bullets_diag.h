@@ -27,7 +27,10 @@ inline constexpr int k_data_scan_cooldown_frames = 24;
 inline constexpr int k_max_data_list_walk = 100;
 inline constexpr int k_max_data_candidates = 10;
 inline constexpr int k_max_active_units_diag = 512;
-inline constexpr std::size_t k_node_hex_bytes = 128;
+// Bytes read from each list head for source-ptr scan + node_hex dump.
+// Must cover classic source_unit@0x64 and the preferred window up to 0x90.
+inline constexpr std::size_t k_node_scan_bytes = 160;
+inline constexpr std::size_t k_node_hex_bytes = k_node_scan_bytes;
 inline constexpr std::size_t k_source_scan_lo = 0x40;
 inline constexpr std::size_t k_source_scan_hi = 0x90;  // inclusive end for ptr starts
 inline constexpr std::size_t k_link_prev = 0x00;
@@ -126,10 +129,11 @@ inline SourceScanHit scan_node_unit_ptrs(const std::uint8_t* node, std::size_t n
                                          const std::uint32_t* firing, int firing_n,
                                          const std::uint32_t* units, int unit_n) {
   SourceScanHit hit;
-  if (!node || n < k_source_scan_hi + 4) return hit;
+  // Accept short buffers: scan as far as n allows within [lo, hi].
+  // (Previously required n >= hi+4=148, so a 128-byte read always returned 0 hits.)
+  if (!node || n < k_source_scan_lo + 4) return hit;
   // Pass 1: prefer firing units.
-  for (std::size_t o = k_source_scan_lo; o <= k_source_scan_hi; o += 4) {
-    if (o + 4 > n) break;
+  for (std::size_t o = k_source_scan_lo; o + 4 <= n && o <= k_source_scan_hi; o += 4) {
     const std::uint32_t p = rd32_le(node, o);
     if (ptr_in_set(p, firing, firing_n)) {
       hit.source_offset = static_cast<int>(o);
@@ -139,8 +143,7 @@ inline SourceScanHit scan_node_unit_ptrs(const std::uint8_t* node, std::size_t n
     }
   }
   // Pass 2: any active unit.
-  for (std::size_t o = k_source_scan_lo; o <= k_source_scan_hi; o += 4) {
-    if (o + 4 > n) break;
+  for (std::size_t o = k_source_scan_lo; o + 4 <= n && o <= k_source_scan_hi; o += 4) {
     const std::uint32_t p = rd32_le(node, o);
     if (ptr_in_set(p, units, unit_n)) {
       hit.source_offset = static_cast<int>(o);

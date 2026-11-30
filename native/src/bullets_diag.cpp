@@ -404,7 +404,7 @@ void maybe_data_scan(int frame, std::uint32_t first_active_unit_slot) {
     // Prefer prev==null heads (classic list head); still accept others at lower rank.
     (void)next_off;
 
-    std::uint8_t node[k_node_hex_bytes]{};
+    std::uint8_t node[k_node_scan_bytes]{};
     if (!safe_copy(node, reinterpret_cast<const void*>(static_cast<uintptr_t>(head)),
                    sizeof(node))) {
       continue;
@@ -422,7 +422,7 @@ void maybe_data_scan(int frame, std::uint32_t first_active_unit_slot) {
     // Prefer prev-null heads slightly.
     c.rank = candidate_rank_key(hit.firing_unit_hit, true, list_len) + (prev_null ? 50 : 0);
     std::size_t hu = 0;
-    hex_append(c.node_hex, sizeof(c.node_hex), hu, node, k_node_hex_bytes);
+    hex_append(c.node_hex, sizeof(c.node_hex), hu, node, k_node_scan_bytes);
     insert_candidate(cands, &cand_n, c);
   }
 
