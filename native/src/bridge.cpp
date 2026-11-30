@@ -430,6 +430,7 @@ void update_frame() {
     submitted_packets = 0;
     command_deduper.reset();
     unit_result_acc.reset();
+    bullets_reader::reset_match_cache();
     // Rematch in the same SCR process: reset pipe accept / game-table
     // discoverability so PurpleWave can reattach before MatchStart.
     if (jbwapi_server_mode && external_server.running())

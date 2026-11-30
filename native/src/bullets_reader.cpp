@@ -11,8 +11,9 @@ namespace bullets_reader {
 namespace {
 
 FILE* g_log = nullptr;
-std::atomic<std::uint32_t> g_cached_slot_rva{0};
-std::atomic<bool> g_resolve_logged{false};
+std::atomic<std::uint32_t> g_cached_pool_base{0};
+std::atomic<bool> g_pool_resolved_logged{false};
+std::atomic<bool> g_active_seen_logged{false};
 
 int seh_memcpy(void* dst, const void* src, std::size_t n) {
   __try {
@@ -71,113 +72,42 @@ bool walk_free_list(std::uint32_t head, std::uint32_t* out_nodes, int* out_len) 
   return true;
 }
 
-bool walk_active_list(std::uint32_t head, std::uint32_t* out_nodes, int* out_len,
-                      std::uint32_t pool_min, std::uint32_t pool_max) {
-  if (out_len) *out_len = 0;
-  if (!looks_like_user_ptr(head) || !out_nodes) return false;
-  std::uint32_t cur = head;
-  int len = 0;
-  while (len < k_max_bullets && looks_like_user_ptr(cur)) {
-    for (int i = 0; i < len; ++i) {
-      if (out_nodes[i] == cur) return false;  // cycle
-    }
-    if (len > 0 && !node_stride_ok(out_nodes[len - 1], cur)) return false;
-    if (!addr_in_bullet_pool(cur, pool_min, pool_max)) return false;
-    out_nodes[len++] = cur;
-    std::uint8_t link[8]{};
-    if (!safe_copy(link, reinterpret_cast<const void*>(static_cast<uintptr_t>(cur)),
-                   sizeof(link))) {
-      return false;
-    }
-    const std::uint32_t next = rd32_le(link, Off::next);
-    if (next == 0) break;
-    if (next == cur) return false;
-    cur = next;
-  }
-  if (len < 1 || len > k_max_bullets) return false;
-  if (out_len) *out_len = len;
-  return validate_active_chain_in_pool(out_nodes, len, k_max_bullets, pool_min, pool_max) ==
-         len;
-}
-
-bool derive_live_pool(std::uint32_t free_slot, std::uint32_t* out_min,
-                      std::uint32_t* out_max) {
-  if (!out_min || !out_max) return false;
-  std::uint32_t free_head = 0;
-  if (!read_u32(free_slot, &free_head)) return false;
-  if (free_head == 0 || !looks_like_user_ptr(free_head)) return false;
-  std::uint32_t free_nodes[k_max_bullets]{};
-  int free_len = 0;
-  if (!walk_free_list(free_head, free_nodes, &free_len)) return false;
-  return derive_pool_bounds(free_nodes, free_len, out_min, out_max);
-}
-
-bool probe_slot(std::uint32_t slot_addr, std::uint32_t pool_min, std::uint32_t pool_max,
-                std::uint32_t* out_head, int* out_len, std::uint8_t* out_raw) {
-  std::uint32_t head = 0;
-  if (!read_u32(slot_addr, &head)) return false;
-  if (head == 0 || !looks_like_user_ptr(head)) return false;
-  std::uint8_t raw[k_cbullet_size]{};
-  if (!read_node(head, raw)) return false;
-  if (!active_head_candidate_ok(head, raw, k_cbullet_size, pool_min, pool_max)) return false;
-  std::uint32_t nodes[k_max_bullets]{};
-  int len = 0;
-  if (!walk_active_list(head, nodes, &len, pool_min, pool_max)) return false;
-  if (out_head) *out_head = head;
-  if (out_len) *out_len = len;
-  if (out_raw) std::memcpy(out_raw, raw, k_cbullet_size);
-  return true;
-}
-
 std::uint32_t module_base() {
   HMODULE mod = GetModuleHandleW(nullptr);
   return static_cast<std::uint32_t>(reinterpret_cast<uintptr_t>(mod));
 }
 
-// One-shot resolve near first_free_bullet. Caches slot RVA on success.
-std::uint32_t resolve_active_slot_rva() {
-  const std::uint32_t cached = g_cached_slot_rva.load(std::memory_order_acquire);
+// Once per match: free-list → pool_base. Retries each frame until free_count>=50.
+std::uint32_t resolve_pool_base() {
+  const std::uint32_t cached = g_cached_pool_base.load(std::memory_order_acquire);
   if (cached != 0) return cached;
 
-  // Only attempt resolve once we've never succeeded; retry each frame until found
-  // (bullets may be absent at match start).
   const std::uint32_t base = module_base();
   if (base == 0) return 0;
   const std::uint32_t free_slot = base + k_first_free_bullet_rva;
 
+  std::uint32_t free_head = 0;
+  if (!read_u32(free_slot, &free_head)) return 0;
+  if (free_head == 0 || !looks_like_user_ptr(free_head)) return 0;
+
+  std::uint32_t free_nodes[k_max_bullets]{};
+  int free_len = 0;
+  if (!walk_free_list(free_head, free_nodes, &free_len)) return 0;
+
   std::uint32_t pool_min = 0;
   std::uint32_t pool_max = 0;
-  if (!derive_live_pool(free_slot, &pool_min, &pool_max)) return 0;
+  if (!derive_pool_bounds(free_nodes, free_len, &pool_min, &pool_max)) return 0;
 
-  int deltas[16]{};
-  const int n = ordered_slot_deltas(deltas, 16);
-  for (int i = 0; i < n; ++i) {
-    const std::int32_t d = deltas[i];
-    const std::uint32_t slot = static_cast<std::uint32_t>(static_cast<std::int32_t>(free_slot) + d);
-    // Exclude the free-bullet slot itself.
-    if (slot == free_slot) continue;
-    std::uint32_t head = 0;
-    int len = 0;
-    std::uint8_t head_raw[k_cbullet_size]{};
-    if (!probe_slot(slot, pool_min, pool_max, &head, &len, head_raw)) continue;
-    const std::uint32_t rva = slot - base;
-    g_cached_slot_rva.store(rva, std::memory_order_release);
-    if (!g_resolve_logged.exchange(true) && g_log) {
-      const std::uint8_t weapon_type = head_raw[Off::weapon_type];
-      const std::uint8_t player = head_raw[Off::player];
-      std::fprintf(g_log,
-                   "{\"stage\":\"%s\",\"slot_rva\":%u,\"slot_rva_hex\":\"0x%08x\","
-                   "\"delta\":%d,\"head\":%u,\"list_len\":%d,"
-                   "\"free_slot_rva\":%u,\"pool_min\":%u,\"pool_max\":%u,"
-                   "\"weapon_type\":%u,\"player\":%u}\n",
-                   k_resolved_stage, rva, rva, d, head, len, k_first_free_bullet_rva,
-                   pool_min, pool_max, static_cast<unsigned>(weapon_type),
-                   static_cast<unsigned>(player));
-      std::fflush(g_log);
-    }
-    return rva;
+  g_cached_pool_base.store(pool_min, std::memory_order_release);
+  if (!g_pool_resolved_logged.exchange(true) && g_log) {
+    std::fprintf(g_log,
+                 "{\"stage\":\"%s\",\"pool_base\":%u,\"pool_base_hex\":\"0x%08x\","
+                 "\"free_count\":%d,\"free_slot_rva\":%u}\n",
+                 k_pool_resolved_stage, pool_min, pool_min, free_len,
+                 k_first_free_bullet_rva);
+    std::fflush(g_log);
   }
-  return 0;
+  return pool_min;
 }
 
 std::uint8_t read_sprite_visibility(std::uint32_t sprite) {
@@ -196,36 +126,25 @@ std::uint8_t read_sprite_visibility(std::uint32_t sprite) {
 
 void set_log(FILE* f) { g_log = f; }
 
-int fill_from_active_list(BWAPI::BulletData (&bullets)[k_max_bullets], ResolveFn resolve,
-                          void* ctx, int self_player) {
+void reset_match_cache() {
+  g_cached_pool_base.store(0, std::memory_order_release);
+  g_pool_resolved_logged.store(false, std::memory_order_release);
+  g_active_seen_logged.store(false, std::memory_order_release);
+}
+
+int fill_from_pool(BWAPI::BulletData (&bullets)[k_max_bullets], ResolveFn resolve, void* ctx,
+                   int self_player, int frame) {
   bullet_snapshot::clear_all(bullets);
 
-  const std::uint32_t rva = resolve_active_slot_rva();
-  if (rva == 0) return 0;
+  const std::uint32_t pool_base = resolve_pool_base();
+  if (pool_base == 0) return 0;
 
-  const std::uint32_t base = module_base();
-  if (base == 0) return 0;
-  const std::uint32_t free_slot = base + k_first_free_bullet_rva;
-  const std::uint32_t slot = base + rva;
-
-  std::uint32_t pool_min = 0;
-  std::uint32_t pool_max = 0;
-  // Re-derive pool each frame so fill stays gated even after a cached slot RVA.
-  if (!derive_live_pool(free_slot, &pool_min, &pool_max)) return 0;
-
-  std::uint32_t head = 0;
-  if (!read_u32(slot, &head)) return 0;
-  // Empty active list → bullets already cleared.
-  if (head == 0) return 0;
-  if (!looks_like_user_ptr(head)) return 0;
-
-  std::uint32_t nodes[k_max_bullets]{};
-  int len = 0;
-  if (!walk_active_list(head, nodes, &len, pool_min, pool_max)) return 0;
-
-  for (int i = 0; i < len; ++i) {
+  int active = 0;
+  for (int i = 0; i < k_max_bullets; ++i) {
+    const std::uint32_t addr =
+        pool_base + static_cast<std::uint32_t>(i) * static_cast<std::uint32_t>(k_cbullet_size);
     std::uint8_t raw[k_cbullet_size]{};
-    if (!read_node(nodes[i], raw)) {
+    if (!read_node(addr, raw) || !slot_looks_active(raw, k_cbullet_size)) {
       bullets[i].id = i;
       bullets[i].source = -1;
       bullets[i].target = -1;
@@ -243,8 +162,20 @@ int fill_from_active_list(BWAPI::BulletData (&bullets)[k_max_bullets], ResolveFn
       tgt = map_unit_id(view.target_unit, [&](std::uint32_t p) { return resolve(ctx, p); });
     }
     snapshot_convert::fill_bullet_data(bullets[i], i, view, src, tgt, self_player);
+    ++active;
+
+    if (!g_active_seen_logged.exchange(true) && g_log) {
+      std::fprintf(g_log,
+                   "{\"stage\":\"%s\",\"frame\":%d,\"slot\":%d,\"player\":%u,"
+                   "\"weapon_type\":%u,\"x\":%u,\"y\":%u,\"source\":%d,\"target\":%d}\n",
+                   k_pool_active_seen_stage, frame, i, static_cast<unsigned>(view.player),
+                   static_cast<unsigned>(view.weapon_type),
+                   static_cast<unsigned>(view.position_x),
+                   static_cast<unsigned>(view.position_y), src, tgt);
+      std::fflush(g_log);
+    }
   }
-  return len;
+  return active;
 }
 
 }  // namespace bullets_reader
