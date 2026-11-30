@@ -13,6 +13,7 @@
 #include "jbwapi_server.h"
 #include "jbwapi_unit_commands.h"
 #include "commands.h"
+#include "isattackframe_diag.h"
 #include <array>
 #include <cstdio>
 #include <share.h>
@@ -68,6 +69,7 @@ void maybe_rotate_log() {
   std::filesystem::rename(log_path, rotated, ec);
   log_file = _wfsopen(log_path.c_str(), L"w", _SH_DENYNO);
   if (!log_file) return;
+  isattackframe_diag::set_log(log_file);
   std::fprintf(log_file,
       "{\"stage\":\"log_rotated\",\"revision\":\"%s\",\"max_bytes\":%lld,\"previous\":\"bridge.log.1\"}\n",
       jbwapi_server::revision, static_cast<long long>(log_max_bytes));
@@ -540,14 +542,17 @@ DWORD WINAPI initialize(void*) {
   log_path = directory / "bridge.log";
   log_file = _wfsopen(log_path.c_str(), L"w", _SH_DENYNO);
   if (!log_file) return 1;
+  isattackframe_diag::set_log(log_file);
   std::fprintf(log_file,
       "{\"stage\":\"initializing\",\"pid\":%lu,\"mode\":\"jbwapi_server\",\"revision\":\"%s\","
       "\"extract\":\"standalone_native\",\"log_verbosity\":%d,\"log_max_kb\":%d,"
       "\"dedup_window_frames\":%d,\"hot_rate_limit_frames\":%d,"
-      "\"allow_multiplayer\":%s,\"allow_team\":%s}\n",
+      "\"allow_multiplayer\":%s,\"allow_team\":%s,"
+      "\"isattackframe_diag\":%s}\n",
       GetCurrentProcessId(), jbwapi_server::revision, log_verbosity,
       log_max_kb, command_deduper.window_frames, command_deduper.hot_rate_limit_frames,
-      allow_multiplayer ? "true" : "false", allow_team ? "true" : "false");
+      allow_multiplayer ? "true" : "false", allow_team ? "true" : "false",
+      isattackframe_diag::enabled() ? "true" : "false");
   std::fflush(log_file);
 
   try {

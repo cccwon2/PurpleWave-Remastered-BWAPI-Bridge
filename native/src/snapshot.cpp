@@ -4,6 +4,7 @@
 #include "snapshot_map.h"
 #include "scr_profile_13515_x86.h"
 #include "scr_layout.h"
+#include "isattackframe_diag.h"
 #include "worker_timing.h"
 #include "session.h"
 #include "team_view.h"
@@ -454,6 +455,13 @@ void Snapshot::update_unit(int id) {
   // scr_layout.h / scr_profile_13515_x86.h — do not invent them. Pure helper
   // snapshot_convert::compute_is_attack_frame / is_attack_frame_anim is ready
   // once offsets land; until then keep the one-frame cooldown-rise proxy.
+  // Optional live dump: PLUTO_DIAG_ISATTACKFRAME=1 → bridge.log JSON lines
+  // (zero cost when unset). See isattackframe_diag.h.
+  if (isattackframe_diag::enabled()) {
+    isattackframe_diag::maybe_dump(
+        data->frameCount, id, d.type, p, sprite, d.groundWeaponCooldown,
+        old.groundWeaponCooldown, d.airWeaponCooldown, old.airWeaponCooldown);
+  }
   d.isAttackFrame=snapshot_convert::compute_is_attack_frame(
       d.isStartingAttack, /*have_primary_anim=*/false, /*primary_anim=*/0);
   d.buttonset=word(U::buttons);

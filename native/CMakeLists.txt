@@ -72,6 +72,7 @@ if(JBWAPI_HOST_OK)
   add_library(jbwapi-scr SHARED
     src/bridge.cpp
     src/snapshot.cpp
+    src/isattackframe_diag.cpp
     src/jbwapi_server.cpp)
   target_link_libraries(jbwapi-scr PRIVATE bwapi_client minhook command_translation bcrypt user32 gdi32)
   jbwapi_msvc_warnings(jbwapi-scr)
