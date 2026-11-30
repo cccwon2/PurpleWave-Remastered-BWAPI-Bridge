@@ -361,7 +361,7 @@ $($opLines -join "`n")
 
 - Bridge APM estimate = ``packets_submitted / game_minutes`` (game_minutes = frames/1440).
 - Dedup / rate-limit ratios sum ``jbwapi_unit_commands_result`` counters over the log window.
-- When ``log_verbosity=0``, ``packet_hex`` may be absent; opcode table can be empty while APM/dedup still populate.
+- When ``log_verbosity=0``, ``packet_hex`` may be absent and ``jbwapi_unit_commands_result`` lines are batched (~every 24 frames / match_end); opcode table can be empty while APM/dedup still populate from summed counters.
 "@
     Set-Content -LiteralPath $Path -Value $md.TrimEnd() -Encoding utf8
 }

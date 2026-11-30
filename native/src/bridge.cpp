@@ -13,6 +13,7 @@
 #include "jbwapi_server.h"
 #include "jbwapi_late_connect.h"
 #include "jbwapi_unit_commands.h"
+#include "unit_commands_result_log.h"
 #include "commands.h"
 #include "isattackframe_diag.h"
 #include <array>
@@ -56,6 +57,35 @@ int log_verbosity = 0;
 long long log_max_bytes = 8 * 1024 * 1024;
 std::filesystem::path log_directory;
 std::filesystem::path log_path;
+unit_commands_result_log::Accumulator unit_result_acc;
+
+void maybe_rotate_log();
+
+void emit_unit_commands_result(FILE* log, int frame,
+                               const unit_commands_result_log::Counters& c) {
+  if (!log) return;
+  std::fprintf(log,
+      "{\"stage\":\"jbwapi_unit_commands_result\",\"revision\":\"%s\",\"frame\":%d,"
+      "\"ingress\":%d,\"encoded\":%d,\"rejected\":%d,\"unsupported\":%d,"
+      "\"packets_submitted\":%u,\"translate_rejects\":%u,\"coords_patched\":%u,"
+      "\"sentinel_filtered\":%d,\"deduped\":%d,\"rate_limited\":%d,"
+      "\"select_groups\":%d,\"dedup_window\":%d,\"hot_rate_limit\":%d,"
+      "\"combat_dedup_window\":%d,\"combat_hot_rate_limit\":%d}\n",
+      jbwapi_server::revision, frame, c.ingress, c.encoded, c.rejected, c.unsupported,
+      c.packets_submitted, c.translate_rejects, c.coords_patched, c.sentinel_filtered,
+      c.deduped, c.rate_limited, c.select_groups, c.dedup_window, c.hot_rate_limit,
+      c.combat_dedup_window, c.combat_hot_rate_limit);
+  std::fflush(log);
+  maybe_rotate_log();
+}
+
+// Flush any verbosity-0 accumulated unit_commands_result (match_end / rematch).
+void flush_unit_commands_result_acc(int frame) {
+  unit_commands_result_log::Counters out;
+  if (!unit_result_acc.try_flush(frame, /*force=*/true, /*reject_or_unsupported=*/false, out))
+    return;
+  emit_unit_commands_result(log_file, frame, out);
+}
 
 void maybe_rotate_log() {
   if (!log_file || log_max_bytes <= 0 || log_path.empty()) return;
@@ -120,10 +150,14 @@ void restore_speed() {
 void finish_match(const char* reason = "unspecified") {
   if (last_frame < 0 || match_ended) return;
   match_ended = true;
+  // Drain verbosity-0 accumulators so Export-MatchReport totals match exactly.
+  flush_unit_commands_result_acc(last_frame);
   const bool won = scr::game() && snapshot &&
                    scr::read<uint8_t>(scr::game() + 58896 + snapshot->data->self) == 3;
   if (jbwapi_server_mode && external_server.running()) {
     external_server.note_match_end(won, log_file);
+    // MatchEnd publish may apply one more ingress frame — drain again.
+    flush_unit_commands_result_acc(last_frame);
     std::fprintf(log_file,
         "{\"stage\":\"jbwapi_match_end_published\",\"revision\":\"%s\",\"reason\":\"%s\",\"winner\":%s}\n",
         jbwapi_server::revision, reason, won ? "true" : "false");
@@ -234,8 +268,16 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
     }
   }
 
+  // Verbosity 0 may still need a periodic / forced flush with no new ingress.
   if (d->unitCommandCount <= 0) {
-    if (log) std::fflush(log);
+    if (log && !unit_commands_result_log::emit_per_frame(log_verbosity)) {
+      unit_commands_result_log::Counters out;
+      if (unit_result_acc.try_flush(d->frameCount, /*force=*/false,
+                                   /*reject_or_unsupported=*/false, out))
+        emit_unit_commands_result(log, d->frameCount, out);
+    } else if (log) {
+      std::fflush(log);
+    }
     return;
   }
 
@@ -338,26 +380,33 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
     }
   }
   if (log) {
-    // Summary (verbosity 0): result when packets went out / encode failed, else
-    // at most once per second of game time. Verbosity ≥1: every ingress frame.
-    const bool summarize = log_verbosity >= 1
-        || submitted > 0 || enc.rejected > 0 || enc.unsupported > 0 || translate_rejects > 0
-        || (d->frameCount % 24) == 0;
-    if (summarize) {
-      std::fprintf(log,
-          "{\"stage\":\"jbwapi_unit_commands_result\",\"revision\":\"%s\",\"frame\":%d,"
-          "\"ingress\":%d,\"encoded\":%d,\"rejected\":%d,\"unsupported\":%d,"
-          "\"packets_submitted\":%u,\"translate_rejects\":%u,\"coords_patched\":%u,"
-          "\"sentinel_filtered\":%d,\"deduped\":%d,\"rate_limited\":%d,"
-          "\"select_groups\":%d,\"dedup_window\":%d,\"hot_rate_limit\":%d,"
-          "\"combat_dedup_window\":%d,\"combat_hot_rate_limit\":%d}\n",
-          jbwapi_server::revision, d->frameCount, d->unitCommandCount,
-          enc.encoded, enc.rejected, enc.unsupported, submitted, translate_rejects, coords_patched,
-          enc.sentinel_filtered, enc.deduped, enc.rate_limited, enc.select_groups,
-          command_deduper.window_frames, command_deduper.hot_rate_limit_frames,
-          command_deduper.combat_window_frames, command_deduper.combat_hot_rate_limit_frames);
-      std::fflush(log);
-      maybe_rotate_log();
+    unit_commands_result_log::Counters sample;
+    sample.ingress = d->unitCommandCount;
+    sample.encoded = enc.encoded;
+    sample.rejected = enc.rejected;
+    sample.unsupported = enc.unsupported;
+    sample.packets_submitted = submitted;
+    sample.translate_rejects = translate_rejects;
+    sample.coords_patched = coords_patched;
+    sample.sentinel_filtered = enc.sentinel_filtered;
+    sample.deduped = enc.deduped;
+    sample.rate_limited = enc.rate_limited;
+    sample.select_groups = enc.select_groups;
+    sample.dedup_window = command_deduper.window_frames;
+    sample.hot_rate_limit = command_deduper.hot_rate_limit_frames;
+    sample.combat_dedup_window = command_deduper.combat_window_frames;
+    sample.combat_hot_rate_limit = command_deduper.combat_hot_rate_limit_frames;
+
+    // Verbosity ≥1: per-frame immediate emit (unchanged cadence).
+    // Verbosity 0: accumulate; flush every 24f / on reject|unsupported.
+    if (unit_commands_result_log::emit_per_frame(log_verbosity)) {
+      emit_unit_commands_result(log, d->frameCount, sample);
+    } else {
+      unit_result_acc.add(sample);
+      unit_commands_result_log::Counters out;
+      const bool reject_now = sample.rejected > 0 || sample.unsupported > 0;
+      if (unit_result_acc.try_flush(d->frameCount, /*force=*/false, reject_now, out))
+        emit_unit_commands_result(log, d->frameCount, out);
     }
   }
 }
@@ -370,12 +419,13 @@ void update_frame() {
   native_fault::frame(frame);
 
   if (frame < last_frame) {
-    finish_match("frame_reset");
+    finish_match("frame_reset");  // also force-flushes unit_result_acc
     snapshot.reset();
     last_frame = -1;
     match_ended = false;
     submitted_packets = 0;
     command_deduper.reset();
+    unit_result_acc.reset();
     // Rematch in the same SCR process: reset pipe accept / game-table
     // discoverability so PurpleWave can reattach before MatchStart.
     if (jbwapi_server_mode && external_server.running())
@@ -572,6 +622,7 @@ DWORD WINAPI initialize(void*) {
   log_verbosity = GetPrivateProfileIntW(L"pluto", L"log_verbosity", 0, ini.c_str());
   if (log_verbosity < 0) log_verbosity = 0;
   if (log_verbosity > 2) log_verbosity = 2;
+  external_server.set_log_verbosity(log_verbosity);
   const int log_max_kb = GetPrivateProfileIntW(L"pluto", L"log_max_kb", 8192, ini.c_str());
   log_max_bytes = log_max_kb <= 0 ? 0 : static_cast<long long>(log_max_kb) * 1024LL;
   const int dedup_frames = GetPrivateProfileIntW(L"pluto", L"dedup_window_frames",
