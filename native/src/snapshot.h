@@ -6,6 +6,7 @@
 #include <memory>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // Work in progress: translates SCR's simulation state to BWAPI's client layout.
@@ -63,6 +64,8 @@ private:
   };
   std::vector<Entry> entries;
   std::unordered_map<uint64_t,int> ids;
+  // Reused across frames to avoid per-list heap churn in Snapshot::update().
+  std::unordered_set<uint32_t> traversed;
   int id_for(uint32_t pointer);
   int known_id(uint32_t pointer) const;
   void event(BWAPI::EventType::Enum type, int v1, int v2 = 0);

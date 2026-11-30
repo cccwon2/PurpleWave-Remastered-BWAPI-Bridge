@@ -16,7 +16,6 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
-#include <unordered_set>
 
 using scr::read;
 namespace G = layout::Game;
@@ -116,7 +115,7 @@ bool Snapshot::update(bool first) {
   std::vector<int> current;
   for (uint32_t head : {scr::first_active_unit(),scr::first_hidden_unit()}) {
     const bool hidden_list = (head == scr::first_hidden_unit());
-    std::unordered_set<uint32_t> traversed;
+    traversed.clear();
     for (uint32_t p=head;p;p=read<uint32_t>(p+4)) {
       if (traversed.size()>=10000 || !traversed.insert(p).second) throw std::runtime_error("Invalid SCR unit list");
       const auto sprite=read<uint32_t>(p+12);
@@ -175,7 +174,8 @@ bool Snapshot::update(bool first) {
     e.was_visible=hist.was_visible; e.was_completed=hist.was_completed;
     e.last_type=hist.last_type; e.last_player=hist.last_player;
     e.nuke_detected=hist.nuke_detected;
-    if (after.player!=data->self) {
+    if (after.player!=data->self && after.player>=0 && after.player<12 &&
+        after.type>=0 && after.type<228) {
       ++data->players[after.player].visibleUnitCount[after.type];
     }
   }
@@ -418,8 +418,14 @@ void Snapshot::update_unit(int id) {
       d.buildType=d.trainingQueueCount?d.trainingQueue[0]:d.type;
     if(d.order==BWAPI::Orders::Enum::IncompleteBuilding || d.order==BWAPI::Orders::Enum::IncompleteWarping)
       d.buildType=d.type;
-    if(d.buildUnit>=0) d.remainingTrainTime=read<uint16_t>(raw_unit(d.buildUnit)+U::remaining_build_time);
-    if(d.order==BWAPI::Orders::ConstructingBuilding && d.buildUnit>=0) d.buildType=read<uint16_t>(raw_unit(d.buildUnit)+U::unit_id);
+    if(d.buildUnit>=0) {
+      const uint32_t build_raw = raw_unit(d.buildUnit);
+      if(build_raw) {
+        d.remainingTrainTime=read<uint16_t>(build_raw+U::remaining_build_time);
+        if(d.order==BWAPI::Orders::ConstructingBuilding)
+          d.buildType=read<uint16_t>(build_raw+U::unit_id);
+      }
+    }
     if(d.order==BWAPI::Orders::ResearchTech) {
       d.tech=byte(U::building_tech_type);
       d.remainingResearchTime=word(U::building_upgrade_research_time);
