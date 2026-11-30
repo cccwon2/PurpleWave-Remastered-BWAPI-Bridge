@@ -157,10 +157,11 @@ static void test_reader_parse_112_and_unit_map() {
   expect_eq(static_cast<int>(bullets_reader::k_cbullet_size), 112, "reader size 112");
   expect_eq(static_cast<int>(bullets_reader::k_first_free_bullet_rva), 0x00b94a4c,
             "free slot rva");
+  expect_eq(bullets_reader::k_min_free_count, 50, "min free_count 50");
 
   std::vector<std::uint8_t> raw(112, 0);
   raw[0x08] = 1;
-  raw[0x0C] = 0x10;  // sprite lo (non-zero for head gate)
+  raw[0x0C] = 0x10;  // sprite lo (non-zero for active gate)
   raw[0x21] = 64;
   raw[0x28] = 10;
   raw[0x2A] = 20;
@@ -179,7 +180,7 @@ static void test_reader_parse_112_and_unit_map() {
     raw[0x5C + i] = static_cast<std::uint8_t>((tgt_ptr >> (8 * i)) & 0xff);
   }
 
-  expect(bullets_reader::head_node_looks_active(raw.data(), raw.size()), "head active");
+  expect(bullets_reader::slot_looks_active(raw.data(), raw.size()), "slot active");
   const auto v = bullets_reader::parse_cbullet_verified(raw.data(), raw.size());
   expect_eq(static_cast<int>(v.exists), 1, "verified exists");
   expect_eq(v.position_x, 10, "verified x");
@@ -210,100 +211,110 @@ static void test_reader_parse_112_and_unit_map() {
             "null ptr → -1");
   expect_eq(bullets_reader::map_unit_id(0x9999u, [](std::uint32_t) { return -3; }), -1,
             "unknown → -1");
+
+  raw[0x0C] = 0;  // sprite==0
+  expect(!bullets_reader::slot_looks_active(raw.data(), raw.size()), "sprite==0 rejected");
+  raw[0x0C] = 0x10;
+  raw[0x4C] = 12;
+  expect(!bullets_reader::slot_looks_active(raw.data(), raw.size()), "player>=12 rejected");
 }
 
-static void test_reader_stride_and_slot_order() {
+static void test_reader_pool_bounds_and_stride() {
   expect(bullets_reader::node_stride_ok(0x1000u, 0x1000u + 0x70u), "stride 0x70");
   expect(bullets_reader::node_stride_ok(0x1000u, 0x1000u + 0xE0u), "stride 2*0x70");
   expect(!bullets_reader::node_stride_ok(0x1000u, 0x1004u), "bad stride");
   expect(!bullets_reader::node_stride_ok(0, 0x1070u), "zero not ok");
 
-  const std::uint32_t chain_ok[] = {0xA000u, 0xA070u, 0xA0E0u};
-  expect_eq(bullets_reader::validate_active_chain(chain_ok, 3, 100), 3, "chain stride ok");
-  const std::uint32_t chain_bad[] = {0xA000u, 0xA004u};
-  expect_eq(bullets_reader::validate_active_chain(chain_bad, 2, 100), 0, "chain bad stride");
-  const std::uint32_t chain_cycle[] = {0xA000u, 0xA070u, 0xA000u};
-  expect_eq(bullets_reader::validate_active_chain(chain_cycle, 3, 100), 0, "chain cycle");
-
-  int deltas[16]{};
-  const int n = bullets_reader::ordered_slot_deltas(deltas, 16);
-  // ±0x20 step 4 excluding 0 → 16 candidates (±4..±0x20).
-  expect_eq(n, 16, "16 deltas in ±0x20");
-  expect_eq(deltas[0], -0x08, "prefer -8");
-  expect_eq(deltas[1], +0x08, "prefer +8");
-  expect_eq(deltas[2], -0x04, "then -4");
-  expect_eq(deltas[3], +0x04, "then +4");
-  expect_eq(deltas[n - 2], -0x20, "ends with -0x20");
-  expect_eq(deltas[n - 1], +0x20, "ends with +0x20");
-  bool saw_zero = false;
-  for (int i = 0; i < n; ++i) {
-    if (deltas[i] == 0) saw_zero = true;
+  // Build a free-list of 50 0x70-aligned nodes; count<50 must fail.
+  std::uint32_t free_nodes[50]{};
+  for (int i = 0; i < 50; ++i) {
+    free_nodes[i] = 0x00B00000u + static_cast<std::uint32_t>(i) * 0x70u;
   }
-  expect(!saw_zero, "exclude self/0");
-}
-
-// Regression: frames 48–72 cached delta=+32 / list_len=1 unrelated struct.
-// list_len==1 must not skip pool/0x70 membership; only in-pool heads pass.
-static void test_reader_pool_rejects_list_len1_false_positive() {
-  const std::uint32_t free_nodes[] = {0x00B00000u, 0x00B00070u, 0x00B000E0u, 0x00B00150u};
   std::uint32_t pool_min = 0;
   std::uint32_t pool_max = 0;
-  expect(!bullets_reader::derive_pool_bounds(free_nodes, 1, &pool_min, &pool_max),
-         "pool needs ≥2 free nodes");
-  expect(bullets_reader::derive_pool_bounds(free_nodes, 4, &pool_min, &pool_max),
+  expect(!bullets_reader::derive_pool_bounds(free_nodes, 49, &pool_min, &pool_max),
+         "pool needs free_count>=50");
+  expect(bullets_reader::derive_pool_bounds(free_nodes, 50, &pool_min, &pool_max),
          "pool from free list");
   expect(pool_min == 0x00B00000u, "pool_min");
-  expect(pool_max == 0x00B00150u, "pool_max");
+  expect(pool_max == 0x00B00000u + 49u * 0x70u, "pool_max");
 
-  // Misaligned free nodes → reject.
-  const std::uint32_t free_bad[] = {0x00B00000u, 0x00B00004u};
-  expect(!bullets_reader::derive_pool_bounds(free_bad, 2, &pool_min, &pool_max),
+  // Misaligned free node → reject.
+  free_nodes[10] = free_nodes[10] + 4u;
+  expect(!bullets_reader::derive_pool_bounds(free_nodes, 50, &pool_min, &pool_max),
          "reject non-0x70 free nodes");
+  free_nodes[10] = 0x00B00000u + 10u * 0x70u;
 
-  // Re-derive good bounds after the failed call above.
-  expect(bullets_reader::derive_pool_bounds(free_nodes, 4, &pool_min, &pool_max),
-         "re-derive pool");
+  // Span >= 100*0x70 → reject (move last node past the window).
+  free_nodes[49] = 0x00B00000u + 100u * 0x70u;
+  expect(!bullets_reader::derive_pool_bounds(free_nodes, 50, &pool_min, &pool_max),
+         "reject span >= 100*0x70");
+}
 
-  // Unrelated struct near first_free (+0x20 class of false positive): not in pool.
-  const std::uint32_t unrelated = 0x00DEAD20u;
-  expect(!bullets_reader::addr_in_bullet_pool(unrelated, pool_min, pool_max),
-         "reject out-of-pool addr");
-  const std::uint32_t single_out[] = {unrelated};
-  expect_eq(bullets_reader::validate_active_chain(single_out, 1, 100), 1,
-            "old gate: list_len==1 stride skipped");
-  expect_eq(bullets_reader::validate_active_chain_in_pool(single_out, 1, 100, pool_min, pool_max),
-            0, "new gate: list_len==1 out-of-pool rejected");
+// Offline: mock 100-slot pool extracts only sprite!=0 (plus exists/player gates).
+static void test_extract_from_pool_sprite_gate() {
+  const std::size_t span = static_cast<std::size_t>(bullets_reader::pool_span_bytes());
+  std::vector<std::uint8_t> pool(span, 0);
 
-  // Only 0x70-aligned addresses inside the 100-slot window are accepted.
-  const std::uint32_t in_pool = pool_min + 5u * 0x70u;  // beyond observed free max, still pool
-  expect(bullets_reader::addr_in_bullet_pool(in_pool, pool_min, pool_max),
-         "accept 0x70-aligned in full pool");
-  expect(!bullets_reader::addr_in_bullet_pool(in_pool + 4u, pool_min, pool_max),
-         "reject misaligned near pool");
-  expect(!bullets_reader::addr_in_bullet_pool(pool_min + 100u * 0x70u, pool_min, pool_max),
-         "reject past 100-slot window");
+  auto write_slot = [&](int i, std::uint32_t sprite, std::uint32_t exists, std::uint8_t player,
+                        std::uint16_t x, std::uint16_t y, std::uint8_t weapon,
+                        std::uint32_t src, std::uint32_t tgt) {
+    std::uint8_t* raw = pool.data() + static_cast<std::size_t>(i) * 0x70u;
+    raw[0x08] = static_cast<std::uint8_t>(exists & 0xff);
+    for (int b = 0; b < 4; ++b) {
+      raw[0x0C + b] = static_cast<std::uint8_t>((sprite >> (8 * b)) & 0xff);
+      raw[0x5C + b] = static_cast<std::uint8_t>((tgt >> (8 * b)) & 0xff);
+      raw[0x64 + b] = static_cast<std::uint8_t>((src >> (8 * b)) & 0xff);
+    }
+    raw[0x28] = static_cast<std::uint8_t>(x & 0xff);
+    raw[0x29] = static_cast<std::uint8_t>((x >> 8) & 0xff);
+    raw[0x2A] = static_cast<std::uint8_t>(y & 0xff);
+    raw[0x2B] = static_cast<std::uint8_t>((y >> 8) & 0xff);
+    raw[0x4C] = player;
+    raw[0x60] = weapon;
+  };
 
-  const std::uint32_t single_in[] = {in_pool};
-  expect_eq(bullets_reader::validate_active_chain_in_pool(single_in, 1, 100, pool_min, pool_max),
-            1, "accept list_len==1 in-pool");
+  // Slot 0: exists but sprite==0 → skip (sprite gate).
+  write_slot(0, /*sprite=*/0, /*exists=*/1, /*player=*/0, 1, 2, 9, 0xAAAAu, 0xBBBBu);
+  // Slot 3: active (sprite!=0, exists, player<12).
+  write_slot(3, 0x1000u, 1, 1, 100, 200, 42, 0x11110000u, 0x22220000u);
+  // Slot 7: sprite!=0 but player>=12 → skip.
+  write_slot(7, 0x2000u, 1, 12, 3, 4, 1, 0, 0);
+  // Slot 99: active.
+  write_slot(99, 0x3000u, 1, 0, 50, 60, 7, 0x11110000u, 0);
 
-  std::vector<std::uint8_t> raw(112, 0);
-  raw[0x08] = 1;     // exists
-  raw[0x0C] = 0x10;  // sprite
-  raw[0x4C] = 3;     // player < 12
-  expect(bullets_reader::active_head_candidate_ok(in_pool, raw.data(), raw.size(), pool_min,
-                                                  pool_max),
-         "in-pool head candidate ok");
-  expect(!bullets_reader::active_head_candidate_ok(unrelated, raw.data(), raw.size(), pool_min,
-                                                   pool_max),
-         "out-of-pool head rejected even if fields look active");
+  BWAPI::BulletData bullets[bullets_reader::k_max_bullets];
+  bullets[0].exists = true;  // prove clear/overwrite
+  const int n = bullets_reader::extract_from_pool(
+      bullets, pool.data(), pool.size(),
+      [](std::uint32_t p) -> int {
+        if (p == 0x11110000u) return 11;
+        if (p == 0x22220000u) return 22;
+        return -1;
+      },
+      /*self=*/0);
 
-  raw[0x4C] = 12;  // player >= 12
-  expect(!bullets_reader::head_node_looks_active(raw.data(), raw.size()),
-         "player>=12 rejected");
-  expect(!bullets_reader::active_head_candidate_ok(in_pool, raw.data(), raw.size(), pool_min,
-                                                   pool_max),
-         "player>=12 candidate rejected");
+  expect_eq(n, 2, "two active slots");
+  expect(!bullets[0].exists, "sprite==0 not extracted");
+  expect(!bullets[7].exists, "player>=12 not extracted");
+  expect(bullets[3].exists, "slot 3 extracted");
+  expect_eq(bullets[3].id, 3, "slot 3 id");
+  expect_eq(bullets[3].type, 42, "slot 3 weapon");
+  expect_eq(bullets[3].positionX, 100, "slot 3 x");
+  expect_eq(bullets[3].positionY, 200, "slot 3 y");
+  expect_eq(bullets[3].source, 11, "slot 3 source");
+  expect_eq(bullets[3].target, 22, "slot 3 target");
+  expect(bullets[99].exists, "slot 99 extracted");
+  expect_eq(bullets[99].source, 11, "slot 99 source");
+  expect_eq(bullets[99].target, -1, "slot 99 null target");
+
+  // Short pool → nothing extracted.
+  BWAPI::BulletData short_out[bullets_reader::k_max_bullets];
+  short_out[3].exists = true;
+  expect_eq(bullets_reader::extract_from_pool(short_out, pool.data(), 16,
+                                             [](std::uint32_t) { return 1; }, 0),
+            0, "short pool → 0");
+  expect(!short_out[3].exists, "short pool cleared");
 }
 
 static void test_diag_helpers() {
@@ -386,8 +397,8 @@ int main() {
   test_gamedata_bullets_array();
   test_layout_matches_hypothesis();
   test_reader_parse_112_and_unit_map();
-  test_reader_stride_and_slot_order();
-  test_reader_pool_rejects_list_len1_false_positive();
+  test_reader_pool_bounds_and_stride();
+  test_extract_from_pool_sprite_gate();
   test_diag_helpers();
   test_data_scan_match_helpers();
   if (failures) {

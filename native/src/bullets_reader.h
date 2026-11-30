@@ -1,11 +1,11 @@
 #pragma once
-// Live SCR first_active_bullet slot resolve + GameData::bullets[100] fill.
-// Anchor: verified first_free_bullet slot_rva 0x00b94a4c (PR #66 logs). Active
-// slot is nearby (±0x20); classic CBullet 0x70 layout (1.16.1 offsets).
-// Pool bounds come from walking the free-bullet list (≥2 nodes, 0x70-aligned);
-// list_len==1 alone must not accept out-of-pool heads (false-positive fix).
-// Pure helpers below are offline-testable. Live SEH path is bullets_reader.cpp
-// (host DLL only). PLUTO_DIAG_BULLETS remains discovery-only (bullets_diag).
+// Live SCR 100-slot CBullet pool scan → GameData::bullets[100].
+// Anchor: verified first_free_bullet slot_rva 0x00b94a4c (PR #66 logs).
+// Once per match: walk the free list; if free_count>=50, all nodes
+// (node-pool_min)%0x70==0, and pool_max-pool_min < 100*0x70, cache
+// pool_base=pool_min (log bullets_pool_resolved). Each frame: SEH-copy
+// pool_base+i*0x70 for i=0..99; fill slot when sprite!=0 && exists!=0 &&
+// player<12. Reset cache on rematch. PLUTO_DIAG_BULLETS remains discovery-only.
 #include "snapshot_convert.h"
 #include <BWAPI/Client/BulletData.h>
 #include <cstddef>
@@ -17,9 +17,10 @@ namespace bullets_reader {
 inline constexpr int k_max_bullets = 100;
 inline constexpr std::size_t k_cbullet_size = 0x70;  // 112
 inline constexpr std::uint32_t k_first_free_bullet_rva = 0x00b94a4cu;
-inline constexpr int k_slot_scan_radius = 0x20;  // ± bytes around free slot
 inline constexpr int k_max_players = 12;
-inline constexpr const char* k_resolved_stage = "bullets_active_slot_resolved";
+inline constexpr int k_min_free_count = 50;
+inline constexpr const char* k_pool_resolved_stage = "bullets_pool_resolved";
+inline constexpr const char* k_pool_active_seen_stage = "bullets_pool_active_seen";
 
 // Classic BW::CBullet.h / verified SCR field offsets (bytes).
 namespace Off {
@@ -58,17 +59,16 @@ inline bool node_stride_ok(std::uint32_t a, std::uint32_t b) {
   return (d % static_cast<std::uint32_t>(k_cbullet_size)) == 0;
 }
 
-// Full 100-slot pool span from the lowest free-list node.
 inline std::uint32_t pool_span_bytes() {
   return static_cast<std::uint32_t>(k_max_bullets) *
          static_cast<std::uint32_t>(k_cbullet_size);
 }
 
-// Derive [pool_min, pool_max] from a free-list walk. Requires ≥2 nodes and every
-// node 0x70-aligned from pool_min. Returns false on failure (bounds unchanged).
+// Derive pool_base(=pool_min) from a free-list walk. Requires free_count>=50,
+// every (node-pool_min)%0x70==0, and pool_max-pool_min < 100*0x70.
 inline bool derive_pool_bounds(const std::uint32_t* nodes, int count,
                                std::uint32_t* out_min, std::uint32_t* out_max) {
-  if (!nodes || count < 2 || !out_min || !out_max) return false;
+  if (!nodes || count < k_min_free_count || !out_min || !out_max) return false;
   std::uint32_t mn = nodes[0];
   std::uint32_t mx = nodes[0];
   for (int i = 0; i < count; ++i) {
@@ -79,7 +79,6 @@ inline bool derive_pool_bounds(const std::uint32_t* nodes, int count,
   for (int i = 0; i < count; ++i) {
     if (((nodes[i] - mn) % static_cast<std::uint32_t>(k_cbullet_size)) != 0) return false;
   }
-  // Observed free span must itself fit inside the classic 100-slot pool.
   if (mx < mn) return false;
   if ((mx - mn) >= pool_span_bytes()) return false;
   *out_min = mn;
@@ -87,78 +86,13 @@ inline bool derive_pool_bounds(const std::uint32_t* nodes, int count,
   return true;
 }
 
-// True when addr is in the observed free span, or 0x70-aligned within the full
-// 100-slot window starting at pool_min. Rejects unrelated structs (list_len==1
-// false positives near first_free_bullet).
-inline bool addr_in_bullet_pool(std::uint32_t addr, std::uint32_t pool_min,
-                                std::uint32_t pool_max) {
-  if (addr == 0 || pool_min == 0) return false;
-  if (addr < pool_min) return false;
-  if (((addr - pool_min) % static_cast<std::uint32_t>(k_cbullet_size)) != 0) return false;
-  if (pool_max >= pool_min && addr <= pool_max) return true;
-  return (addr - pool_min) < pool_span_bytes();
-}
-
-// Ordered slot address deltas relative to first_free_bullet: prefer -0x08, +0x08,
-// then remaining ±0x20 (step 4), excluding 0. Writes up to 16 deltas; returns count.
-inline int ordered_slot_deltas(int* out, int cap) {
-  if (!out || cap <= 0) return 0;
-  int n = 0;
-  auto push = [&](int d) {
-    if (n < cap) out[n++] = d;
-  };
-  push(-0x08);
-  push(+0x08);
-  for (int abs = 0x04; abs <= k_slot_scan_radius; abs += 0x04) {
-    if (abs == 0x08) continue;
-    push(-abs);
-    push(+abs);
-  }
-  return n;
-}
-
-// Validate a pre-walked next-chain: 1..max_len, no cycles, consecutive stride % 0x70 == 0.
-// Returns list length on success, 0 on failure.
-inline int validate_active_chain(const std::uint32_t* nodes, int count, int max_len) {
-  if (!nodes || count < 1 || count > max_len) return 0;
-  for (int i = 0; i < count; ++i) {
-    if (nodes[i] == 0) return 0;
-    for (int j = 0; j < i; ++j) {
-      if (nodes[j] == nodes[i]) return 0;
-    }
-    if (i > 0 && !node_stride_ok(nodes[i - 1], nodes[i])) return 0;
-  }
-  return count;
-}
-
-// Same as validate_active_chain, plus every node must sit in the derived pool.
-// Rejects list_len==1 heads that are not 0x70-aligned in-pool.
-inline int validate_active_chain_in_pool(const std::uint32_t* nodes, int count, int max_len,
-                                         std::uint32_t pool_min, std::uint32_t pool_max) {
-  if (validate_active_chain(nodes, count, max_len) != count) return 0;
-  for (int i = 0; i < count; ++i) {
-    if (!addr_in_bullet_pool(nodes[i], pool_min, pool_max)) return 0;
-  }
-  return count;
-}
-
-// Head-node gate used when probing a candidate active slot (bytes[0..0x70)).
-// prev==0, sprite!=0, exists!=0, player<12.
-inline bool head_node_looks_active(const std::uint8_t* raw, std::size_t n) {
+// Pool-slot active gate: sprite!=0 && exists!=0 && player<12.
+inline bool slot_looks_active(const std::uint8_t* raw, std::size_t n) {
   if (!raw || n < k_cbullet_size) return false;
-  const std::uint32_t prev = rd32_le(raw, Off::prev);
   const std::uint32_t exists = rd32_le(raw, Off::exists);
   const std::uint32_t sprite = rd32_le(raw, Off::sprite);
   const std::uint8_t player = raw[Off::player];
-  return prev == 0 && exists != 0 && sprite != 0 && player < k_max_players;
-}
-
-// Candidate head must pass the field gate and sit in the free-list-derived pool.
-inline bool active_head_candidate_ok(std::uint32_t head, const std::uint8_t* raw,
-                                     std::size_t n, std::uint32_t pool_min,
-                                     std::uint32_t pool_max) {
-  if (!addr_in_bullet_pool(head, pool_min, pool_max)) return false;
-  return head_node_looks_active(raw, n);
+  return sprite != 0 && exists != 0 && player < k_max_players;
 }
 
 // Parse one CBullet into the shared view (verified offsets).
@@ -191,13 +125,49 @@ inline int map_unit_id(std::uint32_t unit_ptr, ResolveFn&& resolve) {
   return id >= 0 ? id : -1;
 }
 
+// Offline: scan a contiguous mock 100-slot pool (100*0x70 bytes). Fills
+// bullets[i] when slot_looks_active; else exists=false. Returns active count.
+template <typename ResolveFn>
+inline int extract_from_pool(BWAPI::BulletData (&bullets)[k_max_bullets],
+                             const std::uint8_t* pool, std::size_t pool_bytes,
+                             ResolveFn&& resolve, int self_player) {
+  for (auto& b : bullets) b = {};
+  if (!pool || pool_bytes < pool_span_bytes()) {
+    for (int i = 0; i < k_max_bullets; ++i) {
+      bullets[i].id = i;
+      bullets[i].exists = false;
+    }
+    return 0;
+  }
+  int active = 0;
+  for (int i = 0; i < k_max_bullets; ++i) {
+    const std::uint8_t* raw = pool + static_cast<std::size_t>(i) * k_cbullet_size;
+    if (!slot_looks_active(raw, k_cbullet_size)) {
+      bullets[i].id = i;
+      bullets[i].source = -1;
+      bullets[i].target = -1;
+      bullets[i].exists = false;
+      continue;
+    }
+    const auto view = parse_cbullet_verified(raw, k_cbullet_size);
+    const int src = map_unit_id(view.source_unit, resolve);
+    const int tgt = map_unit_id(view.target_unit, resolve);
+    snapshot_convert::fill_bullet_data(bullets[i], i, view, src, tgt, self_player);
+    ++active;
+  }
+  return active;
+}
+
 void set_log(FILE* f);
 
-// Resolve (once) first_active_bullet slot near first_free, then clear+fill bullets.
-// Empty active head → all exists=false. SEH on every live read. Returns filled count.
-// resolve(ctx, cunit_ptr) → unit id or negative.
+// Clear cached pool_base / one-shot logs (call on rematch / frame_reset).
+void reset_match_cache();
+
+// Resolve pool_base once (free list), then SEH-scan 100 slots into bullets.
+// Unresolved pool → all exists=false. Returns active count.
+// resolve(ctx, cunit_ptr) → unit id or negative. frame is for active_seen log.
 using ResolveFn = int (*)(void* ctx, std::uint32_t cunit_ptr);
-int fill_from_active_list(BWAPI::BulletData (&bullets)[k_max_bullets], ResolveFn resolve,
-                          void* ctx, int self_player);
+int fill_from_pool(BWAPI::BulletData (&bullets)[k_max_bullets], ResolveFn resolve, void* ctx,
+                   int self_player, int frame);
 
 }  // namespace bullets_reader

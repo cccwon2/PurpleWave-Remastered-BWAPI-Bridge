@@ -271,8 +271,8 @@ constexpr size_t max = 96;
 }
 // BW::CBullet (112 / 0x70 bytes). Classic 1.16.1 offsets verified on SCR via
 // PR #66 bullets diag (first_free_bullet slot_rva 0x00b94a4c). Live fill:
-// bullets_reader resolves first_active_bullet near that slot. PLUTO_DIAG_BULLETS
-// remains discovery-only.
+// bullets_reader caches pool_base from that free list, then scans 100 slots.
+// PLUTO_DIAG_BULLETS remains discovery-only.
 namespace Bullet {
 constexpr size_t size = 112;
 constexpr size_t prev = 0;

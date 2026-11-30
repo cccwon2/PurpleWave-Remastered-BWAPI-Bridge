@@ -498,13 +498,13 @@ void Snapshot::update_unit(int id) {
   }
 }
 void Snapshot::update_bullets() {
-  // Live fill from first_active_bullet (resolved near first_free_bullet
-  // slot_rva 0x00b94a4c). Clears first; empty active list → all exists=false.
-  // CUnit* → unit id via pointer match on Snapshot entries (-1 if unknown).
+  // Live fill from 100-slot CBullet pool (pool_base from first_free_bullet
+  // free list at slot_rva 0x00b94a4c). Clears first; unresolved pool or
+  // inactive slots → exists=false. CUnit* → unit id via Snapshot entries.
   struct Ctx {
     Snapshot* self;
   } ctx{this};
-  bullets_reader::fill_from_active_list(
+  bullets_reader::fill_from_pool(
       data->bullets,
       [](void* p, std::uint32_t cunit) -> int {
         auto* s = static_cast<Ctx*>(p)->self;
@@ -515,7 +515,7 @@ void Snapshot::update_bullets() {
         }
         return -1;
       },
-      &ctx, data->self);
+      &ctx, data->self, data->frameCount);
   // Optional discovery dump: PLUTO_DIAG_BULLETS=1 → bridge.log (zero cost unset).
   if (bullets_diag::enabled()) {
     const auto unit_slot = static_cast<std::uint32_t>(scr::addr(0x10436a4u));

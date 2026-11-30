@@ -45,7 +45,7 @@ StarCraft: Remastered
 - **전투 상태 반영**:
   - `isUnderAttack()` (`recentlyAttacked`): HP/실드 감소 및 SCR 이벤트 타이머 기반 지원
   - `isAttackFrame()`: SC:R 1.23.10.13515 라이브 덤프로 검증된 `CSprite::mainGraphic` (`0x1C`) → `CImage::anim` (`0x16`, `GndAttkInit`/`GndAttkRpt`/`AirAttkInit`/`AirAttkRpt`) 기반 판정 지원 (`PLUTO_DIAG_ISATTACKFRAME=1` 진단 덤프 옵션 유지)
-  - `bullets`: `GameData::bullets[100]`를 매 프레임 활성 CBullet 리스트에서 채움. `first_free_bullet` (`0x00b94a4c`) free-list로 `[pool_min,pool_max]`를 유도(≥2노드, 0x70 정렬)한 뒤, 근처(±0x20, 우선 -8/+8) 후보만 풀 소속·`prev==0`·`sprite!=0`·`exists!=0`·`player<12`로 받아 `first_active_bullet` 슬롯을 SEH로 해석·캐시. classic 0x70 레이아웃(방향 `0x21`, 속도 `0x38`/`0x3C`)으로 최대 100발 매핑. 활성 리스트가 비면 전부 `exists=false`. `PLUTO_DIAG_BULLETS=1`은 기존 탐색 덤프만(unset 시 no-op)
+  - `bullets`: `GameData::bullets[100]`를 매 프레임 100-slot CBullet 풀에서 채움. `first_free_bullet` (`0x00b94a4c`) free-list로 경기당 1회 `pool_base`를 캐시(`free_count>=50`, `(node-pool_min)%0x70==0`, `pool_max-pool_min < 100*0x70`)한 뒤, `pool_base+i*0x70`을 SEH로 읽어 `sprite!=0`·`exists!=0`·`player<12`인 슬롯만 채움. rematch 시 캐시 리셋. classic 0x70 레이아웃(방향 `0x21`, 속도 `0x38`/`0x3C`). `PLUTO_DIAG_BULLETS=1`은 기존 탐색 덤프만(unset 시 no-op)
 - **명령 필터링 분리**:
   - 전투 마이크로(`Attack_*`, `Move`, `Right_Click_*`, `Stop`, `Hold_Position`, `Patrol`), 일꾼 채집/반납(`Gather`, `Return_Cargo`), 건설(`Build`, `Build_Addon`) 명령은 짧은 윈도우(`hot=2 / dedup=6`)와 타입·타겟 변경 시 즉시 통과 규칙을 적용합니다.
   - 유휴 일꾼(`isIdle`)에 대한 `Gather` / `Return_Cargo` / `Right_Click_*` 재시도는 `dedup` / `hot_rate_limit`을 우회해 건물 소환·자원 전환 직후 멈춤 현상을 방지합니다.
@@ -56,7 +56,7 @@ StarCraft: Remastered
 - **`bridge.log` 기본 로깅 경량화 (`log_verbosity=0`)**:
   - 기본 요약 모드(`log_verbosity=0`)에서는 매 프레임 `jbwapi_client_commands_apply`를 생략하고, `jbwapi_unit_commands_result`를 24프레임(약 1초) 주기 누적 합계 + 거절(`rejected`/`unsupported`) 및 경기 종료 시 즉시 flush로 출력해 디스크 I/O와 로그 용량을 약 80% 절감합니다 (`Export-MatchReport.ps1` 합계 정합성 유지, `log_verbosity >= 1`에서는 기존 매 프레임 출력).
 - **알려진 제한 사항**:
-  - `bullets` 슬롯 RVA는 빌드마다 `0x00b94a4c` free-list 풀 범위 안에서만 런타임 해석합니다. free-list가 짧거나(노드&lt;2) 활성 탄이 한 번도 없으면 슬롯이 캐시되기 전까지 배열은 비어 있습니다.
+  - `bullets` `pool_base`는 `0x00b94a4c` free-list에서 경기당 1회 캐시합니다. free-list가 짧으면(`free_count&lt;50`) 캐시되기 전까지 배열은 비어 있습니다.
 
 ## 2. PurpleWave AI 및 BWAPI 봇 연결
 
