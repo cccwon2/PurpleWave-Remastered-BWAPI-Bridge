@@ -7,6 +7,7 @@
 #include "isattackframe_diag.h"
 #include "bullet_snapshot.h"
 #include "bullets_diag.h"
+#include "bullets_reader.h"
 #include "worker_timing.h"
 #include "session.h"
 #include "team_view.h"
@@ -497,10 +498,24 @@ void Snapshot::update_unit(int id) {
   }
 }
 void Snapshot::update_bullets() {
-  // Case B: SCR 13515 first-active bullet pointer is not in scr_profile —
-  // never invent a pool VA. Clear every frame so stale shared-memory bullets
-  // cannot linger. Mapping helper: bullet_snapshot.h (offline tests).
-  bullet_snapshot::clear_all(data->bullets);
+  // Live fill from first_active_bullet (resolved near first_free_bullet
+  // slot_rva 0x00b94a4c). Clears first; empty active list → all exists=false.
+  // CUnit* → unit id via pointer match on Snapshot entries (-1 if unknown).
+  struct Ctx {
+    Snapshot* self;
+  } ctx{this};
+  bullets_reader::fill_from_active_list(
+      data->bullets,
+      [](void* p, std::uint32_t cunit) -> int {
+        auto* s = static_cast<Ctx*>(p)->self;
+        if (!cunit || !s) return -1;
+        for (std::size_t i = 0; i < s->entry_count(); ++i) {
+          if (s->entry_info(static_cast<int>(i)).pointer == cunit)
+            return static_cast<int>(i);
+        }
+        return -1;
+      },
+      &ctx, data->self);
   // Optional discovery dump: PLUTO_DIAG_BULLETS=1 → bridge.log (zero cost unset).
   if (bullets_diag::enabled()) {
     const auto unit_slot = static_cast<std::uint32_t>(scr::addr(0x10436a4u));

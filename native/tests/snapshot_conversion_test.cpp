@@ -113,11 +113,11 @@ static void test_bullet_parse_and_fill() {
   raw[0x29] = 0;
   raw[0x2A] = 200;
   raw[0x2B] = 0;
-  // velocity 256,0 → 1.0, 0.0
-  raw[0x40] = 0;
-  raw[0x41] = 1;  // 256 le
-  // direction 64 → angle 0
-  raw[0x4A] = 64;
+  // velocity 256,0 → 1.0, 0.0 (classic current_speedX @0x38)
+  raw[0x38] = 0;
+  raw[0x39] = 1;  // 256 le
+  // direction 64 → angle 0 (currentDirection1 @0x21)
+  raw[0x21] = 64;
   raw[0x4C] = 3;   // player
   raw[0x60] = 42;  // weapon / BulletType
   raw[0x61] = 17;  // removeTimer

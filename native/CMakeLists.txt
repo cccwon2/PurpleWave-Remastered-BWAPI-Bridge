@@ -74,6 +74,7 @@ if(JBWAPI_HOST_OK)
     src/snapshot.cpp
     src/isattackframe_diag.cpp
     src/bullets_diag.cpp
+    src/bullets_reader.cpp
     src/jbwapi_server.cpp)
   target_link_libraries(jbwapi-scr PRIVATE bwapi_client minhook command_translation bcrypt user32 gdi32)
   jbwapi_msvc_warnings(jbwapi-scr)
@@ -266,6 +267,7 @@ if(BUILD_TESTING)
     worker_timing.h)
   set(JBWAPI_STANDALONE_BWAPI_HEADERS
     bullet_snapshot.h
+    bullets_reader.h
     snapshot.h
     snapshot_convert.h
     snapshot_events.h)

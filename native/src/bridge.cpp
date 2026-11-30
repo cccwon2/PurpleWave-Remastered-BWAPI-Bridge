@@ -17,6 +17,7 @@
 #include "commands.h"
 #include "isattackframe_diag.h"
 #include "bullets_diag.h"
+#include "bullets_reader.h"
 #include <array>
 #include <cstdio>
 #include <share.h>
@@ -103,6 +104,7 @@ void maybe_rotate_log() {
   if (!log_file) return;
   isattackframe_diag::set_log(log_file);
   bullets_diag::set_log(log_file);
+  bullets_reader::set_log(log_file);
   std::fprintf(log_file,
       "{\"stage\":\"log_rotated\",\"revision\":\"%s\",\"max_bytes\":%lld,\"previous\":\"bridge.log.1\"}\n",
       jbwapi_server::revision, static_cast<long long>(log_max_bytes));
@@ -646,6 +648,7 @@ DWORD WINAPI initialize(void*) {
   if (!log_file) return 1;
   isattackframe_diag::set_log(log_file);
   bullets_diag::set_log(log_file);
+  bullets_reader::set_log(log_file);
   std::fprintf(log_file,
       "{\"stage\":\"initializing\",\"pid\":%lu,\"mode\":\"jbwapi_server\",\"revision\":\"%s\","
       "\"extract\":\"standalone_native\",\"log_verbosity\":%d,\"log_max_kb\":%d,"

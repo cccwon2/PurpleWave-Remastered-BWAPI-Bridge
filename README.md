@@ -45,7 +45,7 @@ StarCraft: Remastered
 - **전투 상태 반영**:
   - `isUnderAttack()` (`recentlyAttacked`): HP/실드 감소 및 SCR 이벤트 타이머 기반 지원
   - `isAttackFrame()`: SC:R 1.23.10.13515 라이브 덤프로 검증된 `CSprite::mainGraphic` (`0x1C`) → `CImage::anim` (`0x16`, `GndAttkInit`/`GndAttkRpt`/`AirAttkInit`/`AirAttkRpt`) 기반 판정 지원 (`PLUTO_DIAG_ISATTACKFRAME=1` 진단 덤프 옵션 유지)
-  - `bullets`: `GameData::bullets[100]`는 매 프레임 비움(Case B). Remaster first-active bullet VA가 `scr_profile`에 없어 채우지 않음. `PLUTO_DIAG_BULLETS=1`이면 `first_active_unit` 슬롯 주변 덤프 + StarCraft.exe `.data` 전역 스캔(`bullets_data_scan`, 최대 5회)으로 `first_active_bullet` 슬롯 RVA 후보를 SEH 안전 탐색(풀 주소 추정·GameData 채우기 금지)
+  - `bullets`: `GameData::bullets[100]`를 매 프레임 활성 CBullet 리스트에서 채움. `first_free_bullet` slot RVA `0x00b94a4c` 근처(±0x20, 우선 -8/+8)에서 `first_active_bullet` 슬롯을 SEH로 해석·캐시하고, classic 0x70 레이아웃(방향 `0x21`, 속도 `0x38`/`0x3C`)으로 최대 100발 매핑. 활성 리스트가 비면 전부 `exists=false`. `PLUTO_DIAG_BULLETS=1`은 기존 탐색 덤프만(unset 시 no-op)
 - **명령 필터링 분리**:
   - 전투 마이크로(`Attack_*`, `Move`, `Right_Click_*`, `Stop`, `Hold_Position`, `Patrol`), 일꾼 채집/반납(`Gather`, `Return_Cargo`), 건설(`Build`, `Build_Addon`) 명령은 짧은 윈도우(`hot=2 / dedup=6`)와 타입·타겟 변경 시 즉시 통과 규칙을 적용합니다.
   - 유휴 일꾼(`isIdle`)에 대한 `Gather` / `Return_Cargo` / `Right_Click_*` 재시도는 `dedup` / `hot_rate_limit`을 우회해 건물 소환·자원 전환 직후 멈춤 현상을 방지합니다.
@@ -56,7 +56,7 @@ StarCraft: Remastered
 - **`bridge.log` 기본 로깅 경량화 (`log_verbosity=0`)**:
   - 기본 요약 모드(`log_verbosity=0`)에서는 매 프레임 `jbwapi_client_commands_apply`를 생략하고, `jbwapi_unit_commands_result`를 24프레임(약 1초) 주기 누적 합계 + 거절(`rejected`/`unsupported`) 및 경기 종료 시 즉시 flush로 출력해 디스크 I/O와 로그 용량을 약 80% 절감합니다 (`Export-MatchReport.ps1` 합계 정합성 유지, `log_verbosity >= 1`에서는 기존 매 프레임 출력).
 - **알려진 제한 사항**:
-  - `bullets` 라이브 스냅샷은 Case B(풀 VA 미검증)라서 비어 있습니다. 오프라인 `bullet_snapshot` 매핑·`PLUTO_DIAG_BULLETS` `.data` 탐색만 제공됩니다.
+  - `bullets` 슬롯 RVA는 빌드마다 `0x00b94a4c` 앵커 주변에서 런타임 해석합니다. 활성 탄이 한 번도 없으면 슬롯이 캐시되기 전까지 배열은 비어 있습니다.
 
 ## 2. PurpleWave AI 및 BWAPI 봇 연결
 
