@@ -147,6 +147,12 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(combat-micro-rate-window-test)
   add_test(NAME combat-micro-rate-window COMMAND combat-micro-rate-window-test)
 
+  # Build→Gather/Return_Cargo within 2–10f must encode (short worker windows).
+  add_executable(build-then-gather-rate-window-test tests/build_then_gather_rate_window_test.cpp)
+  target_include_directories(build-then-gather-rate-window-test PRIVATE "${SRC}")
+  jbwapi_msvc_warnings(build-then-gather-rate-window-test)
+  add_test(NAME build-then-gather-rate-window COMMAND build-then-gather-rate-window-test)
+
   # Deterministic fuzz seed=1337, 10k random UnitCommands through encode+translate.
   add_executable(unit-command-fuzz-test tests/unit_command_fuzz_test.cpp)
   target_include_directories(unit-command-fuzz-test PRIVATE "${SRC}")

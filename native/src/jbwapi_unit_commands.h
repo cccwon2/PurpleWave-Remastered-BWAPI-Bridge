@@ -350,12 +350,14 @@ inline constexpr int kDefaultDedupFrames = 48;
 // rally thrash). ~1 Hz per unit at 24 fps → hundreds–low thousands APM
 // with typical army sizes. Production UCTs are not hot (see is_rate_limited_uct).
 inline constexpr int kDefaultHotRateLimitFrames = 24;
-// Combat micro (Zealot/Dragoon kite): short identical-intent window so
-// Move→Attack_Unit→Move every 4–8 frames is not stuck behind the 48f macro
-// dedup. Non-combat hot (Gather/Rally/Follow/Repair) keeps kDefaultDedupFrames.
+// Short identical-intent window for combat micro (Zealot/Dragoon kite) and
+// worker re-engage (Gather/Return_Cargo after Build): Move→Attack_Unit→Move
+// or Build→Gather every 4–8 frames must not stick behind the 48f macro dedup.
+// Other hot UCTs (Rally/Follow/Repair) keep kDefaultDedupFrames.
 inline constexpr int kDefaultCombatDedupFrames = 6;
-// Combat hot min-interval. Same-type same-target spam still throttled; type
-// changes and unit-target retargets always pass (see should_rate_limit).
+// Short hot min-interval (combat + Gather/Return_Cargo). Same-type same-target
+// spam still throttled; type changes and unit-target retargets always pass
+// (see should_rate_limit).
 inline constexpr int kDefaultCombatHotRateLimitFrames = 2;
 // Ground-order dedup grid. 32px ≈ 1 build tile; absorbs path/micro 1px jitter
 // that would otherwise defeat byte-identical fingerprints every frame.
@@ -384,9 +386,11 @@ inline bool is_rate_limited_uct(int type) {
   }
 }
 
-// Combat micro: short dedup/hot windows so kite/ stutter-step is not dropped.
-// Stop/Hold use combat dedup only (not in is_rate_limited_uct); Attack/Move/
-// RC/Patrol use both combat dedup and combat hot rate-limit.
+// Short dedup/hot windows (combat_* knobs): kite/stutter-step and worker
+// re-engage after Build. Stop/Hold use short dedup only (not in
+// is_rate_limited_uct); Attack/Move/RC/Patrol/Gather use short dedup + hot.
+// Return_Cargo is not in is_rate_limited_uct but still gets short windows here
+// so Build→Return_Cargo type-change passes immediately.
 inline bool is_combat_micro_uct(int type) {
   switch (type) {
     case UCT::Attack_Unit:
@@ -397,6 +401,8 @@ inline bool is_combat_micro_uct(int type) {
     case UCT::Stop:
     case UCT::Hold_Position:
     case UCT::Patrol:
+    case UCT::Gather:
+    case UCT::Return_Cargo:
       return true;
     default:
       return false;
@@ -500,18 +506,19 @@ struct CommandDeduper {
   }
 
   // Drop hot UCTs that already submitted within the applicable rate window,
-  // even when the fingerprint changed (path/rally thrash). Combat micro:
-  // type change (Move→Attack_Unit) or unit-target change always passes.
-  // Production commands never hit this path.
+  // even when the fingerprint changed (path/rally thrash). Short-window UCTs
+  // (combat + Gather/Return_Cargo): type change (Move→Attack_Unit, Build's
+  // prior Move→Gather) or unit-target change always passes. Production
+  // commands never hit this path.
   bool should_rate_limit(int unit_index, int uct, int target_index, int frame) const {
     const auto it = last_hot.find(unit_index);
     if (it == last_hot.end()) return false;
 
     if (is_combat_micro_uct(uct)) {
       if (combat_hot_rate_limit_frames <= 0) return false;
-      // Type change → admit immediately (kite: Move→Attack_Unit→Move).
+      // Type change → admit immediately (kite / Build→Gather / Gather→Return).
       if (it->second.uct != uct) return false;
-      // Unit-target retarget → admit (swap focus fire).
+      // Unit-target retarget → admit (swap focus fire / mineral patch).
       if (is_unit_targeted_uct(uct) && it->second.target_index != target_index)
         return false;
       const int dt = frame - it->second.frame;
@@ -968,9 +975,9 @@ struct EncodeResult {
 //
 // Dedup (optional): when `deduper` is set, identical action bytes for the same
 // unit within the last N frames are dropped (see CommandDeduper). Combat micro
-// uses combat_* windows; other hot UCTs use the longer macro windows. Type /
-// unit-target changes on combat UCTs skip hot rate-limit. Train/Build/Upgrade
-// are never rate-limited.
+// and Gather/Return_Cargo use combat_* windows; other hot UCTs use the longer
+// macro windows. Type / unit-target changes on short-window UCTs skip hot
+// rate-limit. Train/Build/Upgrade are never rate-limited.
 //
 // Batch: same-frame Move / Attack_Move / Attack_Unit / Right_Click_* that share
 // identical action bytes are grouped into Select(n≤12)+Command. Other commands

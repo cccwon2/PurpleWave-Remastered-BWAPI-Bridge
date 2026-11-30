@@ -1,6 +1,7 @@
 // Combat micro rate/dedup windows: Zealot/Dragoon kite (Move→Attack_Unit→Move
-// every 4–8 frames) must not be dropped as rate_limited/deduped. Macro windows
-// stay long for Gather/Train/Build.
+// every 4–8 frames) must not be dropped as rate_limited/deduped. Gather /
+// Return_Cargo share the short windows; macro windows stay long for
+// Rally/Follow/Repair/Train/Build.
 #include "jbwapi_unit_commands.h"
 
 #include <cstdio>
@@ -32,11 +33,12 @@ int main() {
              && is_combat_micro_uct(UCT::Attack_Move) && is_combat_micro_uct(UCT::Patrol)
              && is_combat_micro_uct(UCT::Right_Click_Unit)
              && is_combat_micro_uct(UCT::Right_Click_Position)
-             && is_combat_micro_uct(UCT::Stop) && is_combat_micro_uct(UCT::Hold_Position),
-         "combat micro UCT set");
-  expect(!is_combat_micro_uct(UCT::Gather) && !is_combat_micro_uct(UCT::Follow)
-             && !is_combat_micro_uct(UCT::Set_Rally_Position) && !is_combat_micro_uct(UCT::Train),
-         "Gather/Rally/Train not combat micro");
+             && is_combat_micro_uct(UCT::Stop) && is_combat_micro_uct(UCT::Hold_Position)
+             && is_combat_micro_uct(UCT::Gather) && is_combat_micro_uct(UCT::Return_Cargo),
+         "combat micro UCT set includes Gather/Return_Cargo");
+  expect(!is_combat_micro_uct(UCT::Follow) && !is_combat_micro_uct(UCT::Set_Rally_Position)
+             && !is_combat_micro_uct(UCT::Repair) && !is_combat_micro_uct(UCT::Train),
+         "Follow/Rally/Repair/Train stay macro");
 
   // ---- Zealot kite: Move → Attack_Unit → Move at 4–8 frame cadence ----
   {
@@ -133,7 +135,7 @@ int main() {
            "combat hot edge re-admit at dt==2");
   }
 
-  // ---- Macro Gather still uses long hot window (not combat) ----
+  // ---- Gather retarget uses short windows (target change bypasses hot) ----
   {
     CommandDeduper dedup;
     Cmd g;
@@ -148,13 +150,33 @@ int main() {
     g2.targetIndex = 81;  // retarget mineral
     g2.x = 96;
     out.clear();
-    auto r2 = encode_batch(&g2, 1, out, &dedup, 105);
-    expect(r1.encoded == 1 && r2.encoded == 0 && r2.rate_limited == 1,
-           "Gather retarget still macro-rate-limited inside 24f");
+    auto r2 = encode_batch(&g2, 1, out, &dedup, 101);  // dt=1 < combat_hot=2
+    expect(r1.encoded == 1 && r2.encoded == 1 && r2.rate_limited == 0 && r2.deduped == 0,
+           "Gather target change bypasses short hot rate");
+  }
+
+  // ---- Macro Follow still uses long hot window ----
+  {
+    CommandDeduper dedup;
+    Cmd f;
+    f.type = UCT::Follow;
+    f.unitIndex = 5;
+    f.targetIndex = 80;
+    f.x = 32;
+    f.y = 32;
+    std::vector<uint8_t> out;
+    auto r1 = encode_batch(&f, 1, out, &dedup, 100);
+    Cmd f2 = f;
+    f2.targetIndex = 81;
+    f2.x = 96;
     out.clear();
-    auto r3 = encode_batch(&g2, 1, out, &dedup, 124);
+    auto r2 = encode_batch(&f2, 1, out, &dedup, 105);
+    expect(r1.encoded == 1 && r2.encoded == 0 && r2.rate_limited == 1,
+           "Follow retarget still macro-rate-limited inside 24f");
+    out.clear();
+    auto r3 = encode_batch(&f2, 1, out, &dedup, 124);
     expect(r3.encoded == 1 && r3.rate_limited == 0,
-           "Gather re-admit at macro hot edge dt==24");
+           "Follow re-admit at macro hot edge dt==24");
   }
 
   // ---- Train/Build never rate-limited; identical Train still dedup-safe ----
