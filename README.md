@@ -34,7 +34,7 @@ StarCraft: Remastered
 
 | 영역 | 상태 |
 |---|---|
-| 네이티브 브리지 (`native/`) | 이 저장소에 통합 완료 (`Build-NativeBridge.ps1`으로 Win32 `pluto-scr.dll` 단독 빌드 및 CTest 검증) |
+| 네이티브 브리지 (`native/`) | 이 저장소에 통합 완료 (`Build-NativeBridge.ps1`으로 Win32 `pluto-scr.dll` 단독 빌드 및 CTest 검증, 플랫폼 독립 헤더 단독 include CTest 포함 총 34개 CTest) |
 | 범용 봇 런처 (`scripts/`) | Java JAR / Native EXE 봇 원클릭 실행, 매치 리포트, 연속 대전 지원 |
 | 운영 도구 스위트 (`tools/`) | GUI, 통합 허브, 대시보드, HUD 오버레이, 리플레이 분석, 리포트 사이트, 프리셋, 진단, 리그전, 릴리스 패키징 |
 | 과거 인계 기록 (`docs/`) | 초기 [Pluto-Remastered-v2](https://github.com/cccwon2/Pluto-Remastered-v2) 연동 및 2026-11-17 인계 시점의 조사·검증 기록 보존 |
@@ -52,6 +52,8 @@ StarCraft: Remastered
 - **연속 경기(리매치) 안정화**:
   - 경기 종료 후 메뉴 틱에서 새 클라이언트 파이프 연결과 핸드셰이크(`menu_frame_done`)를 즉시 수락해 다음 경기가 `frame=0`부터 `connected=true`로 시작됩니다.
   - 인게임 지연 연결(`frame > 0`) 시에도 1회차 핸드셰이크 → 2회차 `MatchStart`/유닛 재발행 + 30초 `onStart()` 대기로 안전하게 복구됩니다.
+- **`bridge.log` 기본 로깅 경량화 (`log_verbosity=0`)**:
+  - 기본 요약 모드(`log_verbosity=0`)에서는 매 프레임 `jbwapi_client_commands_apply`를 생략하고, `jbwapi_unit_commands_result`를 24프레임(약 1초) 주기 누적 합계 + 거절(`rejected`/`unsupported`) 및 경기 종료 시 즉시 flush로 출력해 디스크 I/O와 로그 용량을 약 80% 절감합니다 (`Export-MatchReport.ps1` 합계 정합성 유지, `log_verbosity >= 1`에서는 기존 매 프레임 출력).
 - **알려진 제한 사항**:
   - `bullets` 스냅샷은 아직 미구현 상태입니다.
 
@@ -185,7 +187,7 @@ pwsh -File scripts/Build-Probe.ps1
 
 Maven으로 직접 빌드할 수도 있습니다.
 
-```powershell
+```bash
 git submodule update --init --recursive
 mvn verify
 ```
