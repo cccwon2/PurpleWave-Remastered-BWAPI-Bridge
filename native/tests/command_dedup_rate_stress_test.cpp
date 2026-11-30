@@ -90,13 +90,14 @@ int main() {
            "dedup window edge re-admit at dt==window");
   }
 
-  // ---- macro hot_rate_limit_frames (Gather): retarget blocked until 24f ----
+  // ---- macro hot_rate_limit_frames (Follow): retarget blocked until 24f ----
+  // Gather/Return_Cargo use short combat windows; Follow stays on macro hot.
   {
     CommandDeduper dedup;
     dedup.window_frames = 48;
     dedup.hot_rate_limit_frames = 24;
     Cmd a;
-    a.type = UCT::Gather;
+    a.type = UCT::Follow;
     a.unitIndex = 5;
     a.targetIndex = 90;
     a.x = 0;

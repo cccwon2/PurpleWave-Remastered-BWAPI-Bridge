@@ -805,8 +805,10 @@ int main() {
         "move/attack/stop are combat micro");
     expect(is_rate_limited_uct(UCT::Set_Rally_Position) && is_rate_limited_uct(UCT::Right_Click_Unit),
         "rally/rc_unit are hot");
-    expect(!is_combat_micro_uct(UCT::Gather) && !is_combat_micro_uct(UCT::Set_Rally_Position),
-        "gather/rally not combat micro");
+    expect(is_combat_micro_uct(UCT::Gather) && is_combat_micro_uct(UCT::Return_Cargo),
+        "gather/return_cargo use short combat windows");
+    expect(!is_combat_micro_uct(UCT::Set_Rally_Position) && !is_combat_micro_uct(UCT::Follow),
+        "rally/follow stay macro");
     expect(!is_rate_limited_uct(UCT::Train) && !is_rate_limited_uct(UCT::Build)
             && !is_rate_limited_uct(UCT::Upgrade) && !is_rate_limited_uct(UCT::Research),
         "production UCTs not hot");
