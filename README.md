@@ -1,6 +1,6 @@
 # PurpleWave Remastered BWAPI Bridge
 
-StarCraft: Remastered에서 BWAPI 4.4 봇(PurpleWave AI 및 기타 Java/Native 봇)을 구동하기 위한 단독 완결형 네이티브 브리지·런처·관제 도구 저장소입니다.
+StarCraft: Remastered에서 BWAPI 4.4 봇(PurpleWave, Stardust, BananaBrain 등 Java/Native 봇)을 구동하기 위한 단독 완결형 네이티브 브리지·런처·관제 도구 저장소입니다.
 
 네이티브 C++ 브리지(`native/` → `pluto-scr.dll`), 원클릭 런처(`scripts/`), GUI·웹 허브·HUD 오버레이·리플레이 분석·리그전·릴리스 도구(`tools/`), 그리고 읽기 전용 연결 진단 Probe가 모두 이 저장소에 통합되어 있습니다. 과거 초기 연동의 출발점이었던 [Pluto-Remastered-v2](https://github.com/cccwon2/Pluto-Remastered-v2) 저장소와 분리되어 단독으로 빌드·실행·배포할 수 있습니다.
 
@@ -9,7 +9,7 @@ StarCraft: Remastered에서 BWAPI 4.4 봇(PurpleWave AI 및 기타 Java/Native �
 ### 구성 요소
 
 ```text
-PurpleWave AI / 임의 BWAPI 4.4 봇 / 연결 진단 Probe
+PurpleWave / Stardust / BananaBrain / 임의 BWAPI 4.4 봇 / 연결 진단 Probe
               │ JBWAPI / BWAPI 4.4 IPC
               ▼
 내장 네이티브 브리지 (native/ → pluto-scr.dll)
@@ -22,7 +22,7 @@ StarCraft: Remastered
 
 | 구성 요소 | 역할 |
 |---|---|
-| BWAPI 4.4 봇 (PurpleWave 등) | 전략 판단 및 생산·채집·건설·이동·전투 명령 |
+| BWAPI 4.4 봇 (PurpleWave, Stardust, BananaBrain 등) | 전략 판단 및 생산·채집·건설·이동·전투 명령 |
 | 내장 네이티브 브리지 (`native/`) | Remastered 측 게임 데이터 제공 및 명령 전달 (`pluto-scr.dll`) |
 | 런처·벤치마크 (`scripts/`) | 브리지 빌드, 봇 원클릭 실행, 매치 리포트, 연속 대전 |
 | 운영 도구 스위트 (`tools/`) | 데스크톱 GUI, 통합 웹 허브, HUD 오버레이, 리플레이 분석, 리그전, 릴리스 패키징 |
@@ -36,6 +36,15 @@ StarCraft: Remastered
 | 범용 봇 런처 (`scripts/`) | Java JAR / Native EXE 봇 원클릭 실행, 매치 리포트, 연속 대전 지원 |
 | 운영 도구 스위트 (`tools/`) | GUI, 통합 허브, 대시보드, HUD 오버레이, 리플레이 분석, 리포트 사이트, 프리셋, 진단, 리그전, 릴리스 패키징 |
 | 과거 인계 기록 (`docs/`) | 초기 [Pluto-Remastered-v2](https://github.com/cccwon2/Pluto-Remastered-v2) 연동 및 2026-11-17 인계 시점의 조사·검증 기록 보존 |
+
+### 네이티브 브리지 전투·명령 처리 상태
+
+- **지원 검증 봇**: PurpleWave (Java JAR), Stardust / BananaBrain (Native DLL/EXE)
+- **피격 상태 반영**: HP/실드 감소 및 SCR 이벤트 타이머 기반 `isUnderAttack()` (`recentlyAttacked`) 지원
+- **명령 필터링 분리**: 전투 마이크로(`Attack_*`, `Move`, `Right_Click_*`, `Stop`, `Hold_Position`, `Patrol`), 일꾼 채집/반납(`Gather`, `Return_Cargo`), 건설(`Build`, `Build_Addon`) 명령은 짧은 윈도우(`hot=2 / dedup=6`)와 타입·타겟 변경 시 즉시 통과 규칙을 적용하고, 기타 반복 명령에는 기본 윈도우(`hot=24 / dedup=48`)를 유지합니다.
+- **알려진 제한 사항**:
+  - `isAttackFrame()`은 `CSprite::mainGraphic` / `CImage::anim` 오프셋 확정 전까지 쿨다운 증가 프록시로 동작합니다 (`PLUTO_DIAG_ISATTACKFRAME=1` env 게이트 진단 지원).
+  - `bullets` 스냅샷은 아직 미구현 상태입니다.
 
 ## 2. PurpleWave AI 및 BWAPI 봇 연결
 
@@ -66,9 +75,9 @@ pwsh -NoProfile -File scripts\Start-PurpleWaveRemaster.ps1 -Force
 pwsh -NoProfile -File scripts\Start-RemasterBot.ps1 -BotType JavaJar `
   -JarPath 'C:\Bots\Monster\Monster.jar' -Force
 
-# 네이티브 BWAPI 봇 (krasi0 / Monster / Simplicity 등)
+# 네이티브 BWAPI 봇 (Stardust / BananaBrain / krasi0 등)
 pwsh -NoProfile -File scripts\Start-RemasterBot.ps1 -BotType NativeExe `
-  -ExePath 'C:\Bots\krasi0\krasi0.exe' -Force
+  -ExePath 'C:\Bots\Stardust\Stardust.exe' -Force
 ```
 
 `Start-PurpleWaveRemaster.ps1`은 호환 래퍼입니다. `scripts/Run-Remaster.ps1`(또는 `docs/purplewave-remaster/Run-Remaster.ps1`)을 `PurpleWaveDir\scripts\`로 **자동 동기화**하므로 수동 `Copy-Item`이 필요 없습니다.
