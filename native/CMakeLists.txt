@@ -161,6 +161,12 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(build-then-gather-rate-window-test)
   add_test(NAME build-then-gather-rate-window COMMAND build-then-gather-rate-window-test)
 
+  # Idle worker Gather/Return/RC retries bypass dedup (SCR may ignore first).
+  add_executable(idle-worker-reengage-test tests/idle_worker_reengage_test.cpp)
+  target_include_directories(idle-worker-reengage-test PRIVATE "${SRC}")
+  jbwapi_msvc_warnings(idle-worker-reengage-test)
+  add_test(NAME idle-worker-reengage COMMAND idle-worker-reengage-test)
+
   # Move/Gather→Build(Pylon) within 1–10f must encode (short Build windows).
   add_executable(move-then-build-rate-window-test tests/move_then_build_rate_window_test.cpp)
   target_include_directories(move-then-build-rate-window-test PRIVATE "${SRC}")

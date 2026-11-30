@@ -254,7 +254,12 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
     cmd.y = u.y;
     cmd.extra = u.extra;
     cmd.selfRace = self_race;
-    if (u.unitIndex >= 0 && u.unitIndex < 10000) cmd.unitType = d->units[u.unitIndex].type;
+    if (u.unitIndex >= 0 && u.unitIndex < 10000) {
+      const auto& su = d->units[u.unitIndex];
+      cmd.unitType = su.type;
+      cmd.unitIdle = su.isIdle;
+      cmd.unitOrder = su.order;
+    }
     if (u.targetIndex >= 0 && u.targetIndex < 10000) {
       const auto& tu = d->units[u.targetIndex];
       cmd.targetType = tu.type;
