@@ -435,7 +435,9 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.window_frames = 12;
+    dedup.combat_window_frames = 12;  // Move uses combat dedup window
     dedup.hot_rate_limit_frames = 0;  // isolate dedup window behavior
+    dedup.combat_hot_rate_limit_frames = 0;  // combat UCTs use separate hot knob
     Cmd c;
     c.type = UCT::Move;
     c.unitIndex = 5;
@@ -454,6 +456,7 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.hot_rate_limit_frames = 0;  // isolate fingerprint retarget
+    dedup.combat_hot_rate_limit_frames = 0;  // combat UCTs use separate hot knob
     Cmd a, b;
     a.type = UCT::Move;
     a.unitIndex = 1;
@@ -472,6 +475,7 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.hot_rate_limit_frames = 0;
+    dedup.combat_hot_rate_limit_frames = 0;  // combat UCTs use separate hot knob
     Cmd c;
     c.type = UCT::Attack_Unit;
     c.unitIndex = 0;
@@ -493,6 +497,7 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.hot_rate_limit_frames = 0;
+    dedup.combat_hot_rate_limit_frames = 0;  // combat UCTs use separate hot knob
     Cmd cmds[2];
     cmds[0].type = UCT::Right_Click_Position;
     cmds[0].unitIndex = 3;
@@ -512,6 +517,7 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.hot_rate_limit_frames = 0;
+    dedup.combat_hot_rate_limit_frames = 0;  // combat UCTs use separate hot knob
     Cmd cmds[2];
     cmds[0].type = UCT::Right_Click_Position;
     cmds[0].unitIndex = 3;
@@ -596,6 +602,7 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.hot_rate_limit_frames = 0;
+    dedup.combat_hot_rate_limit_frames = 0;  // combat UCTs use separate hot knob
     Cmd a, b;
     a.type = UCT::Attack_Unit;
     a.unitIndex = 2;
@@ -625,6 +632,7 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.hot_rate_limit_frames = 0;
+    dedup.combat_hot_rate_limit_frames = 0;  // combat UCTs use separate hot knob
     Cmd a, b;
     a.type = UCT::Right_Click_Unit;
     a.unitIndex = 0;
@@ -646,6 +654,7 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.hot_rate_limit_frames = 0;
+    dedup.combat_hot_rate_limit_frames = 0;  // combat UCTs use separate hot knob
     Cmd a, near, far;
     a.type = UCT::Move;
     a.unitIndex = 7;
@@ -676,6 +685,7 @@ int main() {
   {
     CommandDeduper dedup;
     dedup.hot_rate_limit_frames = 0;
+    dedup.combat_hot_rate_limit_frames = 0;  // combat UCTs use separate hot knob
     Cmd a, b;
     a.type = UCT::Attack_Unit;
     a.unitIndex = 2;
@@ -695,11 +705,13 @@ int main() {
     expect(r2.encoded == 0 && r2.deduped == 1, "refinery attack xy jitter deduped");
   }
 
-  // Hot rate-limit: cross-tile Move thrash within 24f is dropped; Train is not.
+  // Combat hot rate-limit: cross-tile Move thrash within combat_hot=2 is dropped;
+  // type change Move→Attack_Unit passes; Train is never rate-limited.
   {
     CommandDeduper dedup;
     dedup.window_frames = 48;
     dedup.hot_rate_limit_frames = 24;
+    dedup.combat_hot_rate_limit_frames = 2;
     Cmd move;
     move.type = UCT::Move;
     move.unitIndex = 9;
@@ -707,16 +719,27 @@ int main() {
     move.y = 0;
     std::vector<uint8_t> out;
     auto r1 = encode_batch(&move, 1, out, &dedup, 1000);
-    expect(r1.encoded == 1 && r1.rate_limited == 0, "rate-limit first move");
+    expect(r1.encoded == 1 && r1.rate_limited == 0, "combat rate-limit first move");
     Cmd move2 = move;
     move2.x = 64;  // different fingerprint tile
     out.clear();
-    auto r2 = encode_batch(&move2, 1, out, &dedup, 1005);
+    auto r2 = encode_batch(&move2, 1, out, &dedup, 1001);
     expect(r2.encoded == 0 && r2.rate_limited == 1 && r2.deduped == 0,
-        "rate-limit blocks hot retarget inside window");
+        "combat rate-limit blocks same-type retarget inside window");
     out.clear();
-    auto r3 = encode_batch(&move2, 1, out, &dedup, 1024);
-    expect(r3.encoded == 1 && r3.rate_limited == 0, "rate-limit allows after 24f");
+    auto r3 = encode_batch(&move2, 1, out, &dedup, 1002);
+    expect(r3.encoded == 1 && r3.rate_limited == 0, "combat rate-limit allows after 2f");
+
+    Cmd attack;
+    attack.type = UCT::Attack_Unit;
+    attack.unitIndex = 9;
+    attack.targetIndex = 55;
+    attack.x = 10;
+    attack.y = 10;
+    out.clear();
+    auto ra = encode_batch(&attack, 1, out, &dedup, 1003);  // type change, dt=1
+    expect(ra.encoded == 1 && ra.rate_limited == 0,
+        "Move→Attack_Unit type change bypasses combat hot");
 
     Cmd train;
     train.type = UCT::Train;
@@ -769,14 +792,21 @@ int main() {
         "upgrade not rate-limited");
   }
 
-  // Defaults match rc6 knobs.
+  // Defaults match rc6 macro knobs + combat micro short windows.
   {
     expect(kDefaultDedupFrames == 48, "default dedup window 48");
     expect(kDefaultHotRateLimitFrames == 24, "default hot rate-limit 24");
+    expect(kDefaultCombatDedupFrames == 6, "default combat dedup 6");
+    expect(kDefaultCombatHotRateLimitFrames == 2, "default combat hot 2");
     expect(is_rate_limited_uct(UCT::Move) && is_rate_limited_uct(UCT::Attack_Unit),
         "move/attack are hot");
+    expect(is_combat_micro_uct(UCT::Move) && is_combat_micro_uct(UCT::Attack_Unit)
+            && is_combat_micro_uct(UCT::Stop),
+        "move/attack/stop are combat micro");
     expect(is_rate_limited_uct(UCT::Set_Rally_Position) && is_rate_limited_uct(UCT::Right_Click_Unit),
         "rally/rc_unit are hot");
+    expect(!is_combat_micro_uct(UCT::Gather) && !is_combat_micro_uct(UCT::Set_Rally_Position),
+        "gather/rally not combat micro");
     expect(!is_rate_limited_uct(UCT::Train) && !is_rate_limited_uct(UCT::Build)
             && !is_rate_limited_uct(UCT::Upgrade) && !is_rate_limited_uct(UCT::Research),
         "production UCTs not hot");
