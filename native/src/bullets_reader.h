@@ -2,10 +2,13 @@
 // Live SCR 100-slot CBullet pool scan → GameData::bullets[100].
 // Anchor: verified first_free_bullet slot_rva 0x00b94a4c (PR #66 logs).
 // Once per match: walk the free list; if free_count>=50, all nodes
-// (node-pool_min)%0x70==0, and pool_max-pool_min < 100*0x70, cache
-// pool_base=pool_min (log bullets_pool_resolved). Each frame: SEH-copy
-// pool_base+i*0x70 for i=0..99; fill slot when sprite!=0 && exists!=0 &&
-// player<12. Reset cache on rematch. PLUTO_DIAG_BULLETS remains discovery-only.
+// (node-pool_min)%0x70==0, pool_max-pool_min < 100*0x70, and either
+// free_count==100 or (pool_max-pool_min)==99*0x70, cache pool_base=pool_min
+// (log bullets_pool_resolved). Full free list / full span avoids locking a
+// shifted base when slot 0 is already active. Each frame: one bulk SEH-copy
+// of the contiguous pool (fallback: per-slot); fill when sprite is a
+// user-space ptr && exists!=0 && player<12. Reset cache on rematch.
+// PLUTO_DIAG_BULLETS remains discovery-only.
 #include "snapshot_convert.h"
 #include <BWAPI/Client/BulletData.h>
 #include <cstddef>
@@ -64,8 +67,20 @@ inline std::uint32_t pool_span_bytes() {
          static_cast<std::uint32_t>(k_cbullet_size);
 }
 
+// Full pool index span: (slot 0 .. slot 99) → 99 * 0x70 bytes.
+inline std::uint32_t pool_full_index_span_bytes() {
+  return static_cast<std::uint32_t>(k_max_bullets - 1) *
+         static_cast<std::uint32_t>(k_cbullet_size);
+}
+
+// User-space pointer gate shared by free-list walks and slot_looks_active.
+inline bool looks_like_user_ptr(std::uint32_t p) {
+  return p >= 0x10000u && p < 0xFFF00000u;
+}
+
 // Derive pool_base(=pool_min) from a free-list walk. Requires free_count>=50,
-// every (node-pool_min)%0x70==0, and pool_max-pool_min < 100*0x70.
+// every (node-pool_min)%0x70==0, pool_max-pool_min < 100*0x70, and either
+// free_count==100 or (pool_max-pool_min)==99*0x70 (full span / slot 0 present).
 inline bool derive_pool_bounds(const std::uint32_t* nodes, int count,
                                std::uint32_t* out_min, std::uint32_t* out_max) {
   if (!nodes || count < k_min_free_count || !out_min || !out_max) return false;
@@ -81,18 +96,20 @@ inline bool derive_pool_bounds(const std::uint32_t* nodes, int count,
   }
   if (mx < mn) return false;
   if ((mx - mn) >= pool_span_bytes()) return false;
+  // Reject shifted bases (e.g. slot 0 already active → min at slot 1+).
+  if (count != k_max_bullets && (mx - mn) != pool_full_index_span_bytes()) return false;
   *out_min = mn;
   *out_max = mx;
   return true;
 }
 
-// Pool-slot active gate: sprite!=0 && exists!=0 && player<12.
+// Pool-slot active gate: user-ptr sprite && exists!=0 && player<12.
 inline bool slot_looks_active(const std::uint8_t* raw, std::size_t n) {
   if (!raw || n < k_cbullet_size) return false;
   const std::uint32_t exists = rd32_le(raw, Off::exists);
   const std::uint32_t sprite = rd32_le(raw, Off::sprite);
   const std::uint8_t player = raw[Off::player];
-  return sprite != 0 && exists != 0 && player < k_max_players;
+  return looks_like_user_ptr(sprite) && exists != 0 && player < k_max_players;
 }
 
 // Parse one CBullet into the shared view (verified offsets).
@@ -126,7 +143,7 @@ inline int map_unit_id(std::uint32_t unit_ptr, ResolveFn&& resolve) {
 }
 
 // Offline: scan a contiguous mock 100-slot pool (100*0x70 bytes). Fills
-// bullets[i] when slot_looks_active; else exists=false. Returns active count.
+// bullets[i] when slot_looks_active (user-ptr sprite); else exists=false.
 template <typename ResolveFn>
 inline int extract_from_pool(BWAPI::BulletData (&bullets)[k_max_bullets],
                              const std::uint8_t* pool, std::size_t pool_bytes,
