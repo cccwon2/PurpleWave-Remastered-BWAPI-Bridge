@@ -12,10 +12,10 @@
 
 namespace jbwapi_server {
 
-// v2_rc17_idle_worker_reengage: idle Gather/Return_Cargo/Right_Click_* bypass
-// dedup+hot so SCR-ignored post-Build retries resend. Retains rc16 late
-// connect two-round handshake, rc15 rematch menu, rc14 late MatchStart wait.
-inline constexpr const char* revision = "jbwapi_server_v2_rc17_idle_worker_reengage";
+// v2_rc18_log_summary: verbosity 0 gates client_commands_apply and batches
+// unit_commands_result (accumulate + flush every 24f / match_end). Retains
+// rc17 idle worker reengage, rc16 late connect, rc15 rematch menu.
+inline constexpr const char* revision = "jbwapi_server_v2_rc18_log_summary";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,
@@ -121,6 +121,13 @@ public:
   // never invoke the handler (out of game). Pass nullptr to restore ignore.
   void set_client_ingress_handler(ClientIngressHandler handler, void* user = nullptr);
 
+  // bridge.ini log_verbosity: gates jbwapi_client_commands_apply (emit only
+  // when >= 1). Default 0 matches bridge summary mode.
+  void set_log_verbosity(int verbosity) {
+    log_verbosity_ = verbosity < 0 ? 0 : (verbosity > 2 ? 2 : verbosity);
+  }
+  int log_verbosity() const { return log_verbosity_; }
+
   // Clear client command / shape / string ingress after apply or ignore.
   void clear_client_ingress();
 
@@ -155,6 +162,7 @@ private:
   BWAPI::GameData* data_ = nullptr;
   ClientIngressHandler ingress_handler_ = nullptr;
   void* ingress_user_ = nullptr;
+  int log_verbosity_ = 0;
 
   void update_keepalive();
   void check_for_connections(FILE* log);

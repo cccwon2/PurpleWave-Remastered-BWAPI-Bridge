@@ -600,7 +600,10 @@ bool Server::publish_frame(FILE* log) {
   // Must not alter ingress, GameData control fields, or apply/clear ordering.
   log_endgame_stall_diag(data_, log);
   if (ingress_handler_) {
-    if (log && (data_->commandCount > 0 || data_->unitCommandCount > 0 || data_->shapeCount > 0)) {
+    // Verbosity 0: skip per-frame apply noise (Export-MatchReport does not sum it).
+    // Verbosity >= 1: emit every frame with ingress as before.
+    if (log && log_verbosity_ >= 1
+        && (data_->commandCount > 0 || data_->unitCommandCount > 0 || data_->shapeCount > 0)) {
       std::fprintf(log,
           "{\"stage\":\"jbwapi_client_commands_apply\",\"revision\":\"%s\",\"frame\":%d,"
           "\"commands\":%d,\"unit_commands\":%d,\"shapes\":%d,\"policy\":\"apply_then_clear\"}\n",

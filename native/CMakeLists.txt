@@ -128,6 +128,12 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(jbwapi-unit-commands-test)
   add_test(NAME jbwapi-unit-commands COMMAND jbwapi-unit-commands-test)
 
+  # Verbosity-0 unit_commands_result accumulate / periodic / match_end flush.
+  add_executable(unit-commands-result-log-test tests/unit_commands_result_log_test.cpp)
+  target_include_directories(unit-commands-result-log-test PRIVATE "${SRC}")
+  jbwapi_msvc_warnings(unit-commands-result-log-test)
+  add_test(NAME unit-commands-result-log COMMAND unit-commands-result-log-test)
+
   # Offline command_translation (encode → Remaster translate) for boundary/fuzz.
   # Host builds already have command_translation; otherwise compile commands.cpp here.
   if(NOT TARGET command_translation)
