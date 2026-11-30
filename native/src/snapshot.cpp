@@ -444,7 +444,14 @@ void Snapshot::update_unit(int id) {
       d.order==BWAPI::Orders::Burrowed || d.order==BWAPI::Orders::NukeTrain || d.order==BWAPI::Orders::Larva;
   d.isAttacking=d.order==BWAPI::Orders::Enum::Attack1 || d.order==BWAPI::Orders::AttackUnit || d.order==BWAPI::Orders::Enum::TowerAttack;
   d.isStartingAttack=d.groundWeaponCooldown>old.groundWeaponCooldown || d.airWeaponCooldown>old.airWeaponCooldown;
-  d.isAttackFrame=d.isStartingAttack; d.buttonset=word(U::buttons);
+  // BWAPI-style isAttackFrame needs CSprite::mainGraphic → CImage::anim
+  // (GndAttkInit/Rpt, AirAttkInit/Rpt). Those SCR offsets are missing from
+  // scr_layout.h / scr_profile_13515_x86.h — do not invent them. Pure helper
+  // snapshot_convert::compute_is_attack_frame / is_attack_frame_anim is ready
+  // once offsets land; until then keep the one-frame cooldown-rise proxy.
+  d.isAttackFrame=snapshot_convert::compute_is_attack_frame(
+      d.isStartingAttack, /*have_primary_anim=*/false, /*primary_anim=*/0);
+  d.buttonset=word(U::buttons);
 }
 void Snapshot::update_bullets() {
   // SCR 13515 first-active bullet pointer is not yet in scr_profile — clear so
