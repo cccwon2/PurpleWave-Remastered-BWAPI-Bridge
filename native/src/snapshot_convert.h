@@ -158,8 +158,7 @@ inline void fill_bullet_data(BWAPI::BulletData& out, int id, const CBulletView& 
 }
 
 // BW / OpenBW iscript animation ids (CImage::anim / iscript_state.animation).
-// Used for BWAPI-style isAttackFrame once SCR CSprite::mainGraphic + CImage::anim
-// offsets are documented in scr_layout.h (they are not present for 13515 yet).
+// SCR 13515: layout::Sprite::main_graphic + layout::Image::anim (verified).
 namespace IscriptAnim {
 enum : std::uint8_t {
   Init = 0x00,

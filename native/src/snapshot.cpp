@@ -450,20 +450,25 @@ void Snapshot::update_unit(int id) {
       d.order==BWAPI::Orders::Burrowed || d.order==BWAPI::Orders::NukeTrain || d.order==BWAPI::Orders::Larva;
   d.isAttacking=d.order==BWAPI::Orders::Enum::Attack1 || d.order==BWAPI::Orders::AttackUnit || d.order==BWAPI::Orders::Enum::TowerAttack;
   d.isStartingAttack=d.groundWeaponCooldown>old.groundWeaponCooldown || d.airWeaponCooldown>old.airWeaponCooldown;
-  // BWAPI-style isAttackFrame needs CSprite::mainGraphic → CImage::anim
-  // (GndAttkInit/Rpt, AirAttkInit/Rpt). Those SCR offsets are missing from
-  // scr_layout.h / scr_profile_13515_x86.h — do not invent them. Pure helper
-  // snapshot_convert::compute_is_attack_frame / is_attack_frame_anim is ready
-  // once offsets land; until then keep the one-frame cooldown-rise proxy.
-  // Optional live dump: PLUTO_DIAG_ISATTACKFRAME=1 → bridge.log JSON lines
-  // (zero cost when unset). See isattackframe_diag.h.
+  // BWAPI-style isAttackFrame: CSprite::mainGraphic → CImage::anim
+  // (GndAttkInit/Rpt, AirAttkInit/Rpt). Offsets verified SC:R 1.23.10.13515.
+  // Optional live dump: PLUTO_DIAG_ISATTACKFRAME=1 → bridge.log (zero cost unset).
   if (isattackframe_diag::enabled()) {
     isattackframe_diag::maybe_dump(
         data->frameCount, id, d.type, p, sprite, d.groundWeaponCooldown,
         old.groundWeaponCooldown, d.airWeaponCooldown, old.airWeaponCooldown);
   }
+  bool have_primary_anim=false;
+  uint8_t primary_anim=0;
+  if(sprite!=0){
+    const auto main_graphic=read<uint32_t>(sprite+layout::Sprite::main_graphic);
+    if(main_graphic!=0){
+      primary_anim=read<uint8_t>(main_graphic+layout::Image::anim);
+      have_primary_anim=true;
+    }
+  }
   d.isAttackFrame=snapshot_convert::compute_is_attack_frame(
-      d.isStartingAttack, /*have_primary_anim=*/false, /*primary_anim=*/0);
+      d.isStartingAttack,have_primary_anim,primary_anim);
   d.buttonset=word(U::buttons);
   // isUnderAttack ← UnitData.recentlyAttacked (JBWAPI/BWAPI). Prefer SCR
   // lastEventColor/Timer (layout minimap_draw_*); also keep a 48-frame window

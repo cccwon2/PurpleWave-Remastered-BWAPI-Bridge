@@ -192,10 +192,19 @@ static void test_client_struct_field_presence() {
 
 static void test_is_attack_frame_anim() {
   namespace IA = snapshot_convert::IscriptAnim;
+  // Exact iscript ids used by SCR CImage::anim (verified Dragoon dumps).
+  expect_eq(static_cast<int>(IA::GndAttkInit), 0x02, "GndAttkInit==0x02");
+  expect_eq(static_cast<int>(IA::AirAttkInit), 0x03, "AirAttkInit==0x03");
+  expect_eq(static_cast<int>(IA::GndAttkRpt), 0x05, "GndAttkRpt==0x05");
+  expect_eq(static_cast<int>(IA::AirAttkRpt), 0x06, "AirAttkRpt==0x06");
   expect(snapshot_convert::is_attack_frame_anim(IA::GndAttkInit), "GndAttkInit");
   expect(snapshot_convert::is_attack_frame_anim(IA::GndAttkRpt), "GndAttkRpt");
   expect(snapshot_convert::is_attack_frame_anim(IA::AirAttkInit), "AirAttkInit");
   expect(snapshot_convert::is_attack_frame_anim(IA::AirAttkRpt), "AirAttkRpt");
+  expect(snapshot_convert::is_attack_frame_anim(0x02), "raw 0x02 attack");
+  expect(snapshot_convert::is_attack_frame_anim(0x05), "raw 0x05 attack");
+  expect(snapshot_convert::is_attack_frame_anim(0x03), "raw 0x03 attack");
+  expect(snapshot_convert::is_attack_frame_anim(0x06), "raw 0x06 attack");
   expect(!snapshot_convert::is_attack_frame_anim(IA::Walking), "Walking not attack");
   expect(!snapshot_convert::is_attack_frame_anim(IA::GndAttkToIdle),
          "GndAttkToIdle not attack");
@@ -241,15 +250,32 @@ static void test_is_attack_frame_multi_frame_anim() {
   expect_eq(max_streak, 6, "anim isAttackFrame stays true for 6-frame swing");
 }
 
-static void test_sprite_image_offsets_absent() {
-  // Contract: SCR layout must not silently grow invented Image offsets.
-  expect(layout::Sprite::version_specific == 20, "Sprite.version_specific @20");
+static void test_sprite_image_offsets_verified() {
+  // SC:R 1.23.10.13515 verified (Dragoon type=66): mainGraphic @0x1C, anim @0x16.
   expect(layout::Sprite::size == 40, "Sprite size 40");
-  // No layout::Image — compile-time absence is the gate; runtime size check only.
+  expect(layout::Sprite::version_specific == 20, "Sprite.version_specific @20");
+  expect_eq(static_cast<int>(layout::Sprite::main_graphic), 0x1C,
+            "Sprite.main_graphic @0x1C");
+  expect_eq(static_cast<int>(layout::Image::anim), 0x16, "Image.anim @0x16");
   expect(isattackframe_diag::k_cand_lo == layout::Sprite::version_specific,
          "diag cand_lo matches version_specific");
   expect(isattackframe_diag::k_sprite_bytes == layout::Sprite::size,
          "diag sprite_bytes matches Sprite::size");
+  // compute path: null mainGraphic keeps cooldown-proxy fallback.
+  expect(snapshot_convert::compute_is_attack_frame(true, false, 0),
+         "fallback true when no primary anim");
+  expect(!snapshot_convert::compute_is_attack_frame(false, false, 0),
+         "fallback false when no primary anim");
+  expect(snapshot_convert::compute_is_attack_frame(false, true, 0x02),
+         "primary GndAttkInit even without cooldown rise");
+  expect(snapshot_convert::compute_is_attack_frame(false, true, 0x05),
+         "primary GndAttkRpt");
+  expect(snapshot_convert::compute_is_attack_frame(false, true, 0x03),
+         "primary AirAttkInit");
+  expect(snapshot_convert::compute_is_attack_frame(false, true, 0x06),
+         "primary AirAttkRpt");
+  expect(!snapshot_convert::compute_is_attack_frame(true, true, 0x0B),
+         "primary Walking overrides cooldown-proxy true");
 }
 
 static void test_isattackframe_diag_helpers() {
@@ -333,7 +359,7 @@ int main() {
   test_client_struct_field_presence();
   test_is_attack_frame_anim();
   test_is_attack_frame_multi_frame_anim();
-  test_sprite_image_offsets_absent();
+  test_sprite_image_offsets_verified();
   test_isattackframe_diag_helpers();
   test_recently_attacked_event();
   test_recently_attacked_damage_window();
