@@ -2,6 +2,8 @@
 // Live SCR first_active_bullet slot resolve + GameData::bullets[100] fill.
 // Anchor: verified first_free_bullet slot_rva 0x00b94a4c (PR #66 logs). Active
 // slot is nearby (±0x20); classic CBullet 0x70 layout (1.16.1 offsets).
+// Pool bounds come from walking the free-bullet list (≥2 nodes, 0x70-aligned);
+// list_len==1 alone must not accept out-of-pool heads (false-positive fix).
 // Pure helpers below are offline-testable. Live SEH path is bullets_reader.cpp
 // (host DLL only). PLUTO_DIAG_BULLETS remains discovery-only (bullets_diag).
 #include "snapshot_convert.h"
@@ -16,6 +18,7 @@ inline constexpr int k_max_bullets = 100;
 inline constexpr std::size_t k_cbullet_size = 0x70;  // 112
 inline constexpr std::uint32_t k_first_free_bullet_rva = 0x00b94a4cu;
 inline constexpr int k_slot_scan_radius = 0x20;  // ± bytes around free slot
+inline constexpr int k_max_players = 12;
 inline constexpr const char* k_resolved_stage = "bullets_active_slot_resolved";
 
 // Classic BW::CBullet.h / verified SCR field offsets (bytes).
@@ -55,6 +58,47 @@ inline bool node_stride_ok(std::uint32_t a, std::uint32_t b) {
   return (d % static_cast<std::uint32_t>(k_cbullet_size)) == 0;
 }
 
+// Full 100-slot pool span from the lowest free-list node.
+inline std::uint32_t pool_span_bytes() {
+  return static_cast<std::uint32_t>(k_max_bullets) *
+         static_cast<std::uint32_t>(k_cbullet_size);
+}
+
+// Derive [pool_min, pool_max] from a free-list walk. Requires ≥2 nodes and every
+// node 0x70-aligned from pool_min. Returns false on failure (bounds unchanged).
+inline bool derive_pool_bounds(const std::uint32_t* nodes, int count,
+                               std::uint32_t* out_min, std::uint32_t* out_max) {
+  if (!nodes || count < 2 || !out_min || !out_max) return false;
+  std::uint32_t mn = nodes[0];
+  std::uint32_t mx = nodes[0];
+  for (int i = 0; i < count; ++i) {
+    if (nodes[i] == 0) return false;
+    if (nodes[i] < mn) mn = nodes[i];
+    if (nodes[i] > mx) mx = nodes[i];
+  }
+  for (int i = 0; i < count; ++i) {
+    if (((nodes[i] - mn) % static_cast<std::uint32_t>(k_cbullet_size)) != 0) return false;
+  }
+  // Observed free span must itself fit inside the classic 100-slot pool.
+  if (mx < mn) return false;
+  if ((mx - mn) >= pool_span_bytes()) return false;
+  *out_min = mn;
+  *out_max = mx;
+  return true;
+}
+
+// True when addr is in the observed free span, or 0x70-aligned within the full
+// 100-slot window starting at pool_min. Rejects unrelated structs (list_len==1
+// false positives near first_free_bullet).
+inline bool addr_in_bullet_pool(std::uint32_t addr, std::uint32_t pool_min,
+                                std::uint32_t pool_max) {
+  if (addr == 0 || pool_min == 0) return false;
+  if (addr < pool_min) return false;
+  if (((addr - pool_min) % static_cast<std::uint32_t>(k_cbullet_size)) != 0) return false;
+  if (pool_max >= pool_min && addr <= pool_max) return true;
+  return (addr - pool_min) < pool_span_bytes();
+}
+
 // Ordered slot address deltas relative to first_free_bullet: prefer -0x08, +0x08,
 // then remaining ±0x20 (step 4), excluding 0. Writes up to 16 deltas; returns count.
 inline int ordered_slot_deltas(int* out, int cap) {
@@ -87,13 +131,34 @@ inline int validate_active_chain(const std::uint32_t* nodes, int count, int max_
   return count;
 }
 
+// Same as validate_active_chain, plus every node must sit in the derived pool.
+// Rejects list_len==1 heads that are not 0x70-aligned in-pool.
+inline int validate_active_chain_in_pool(const std::uint32_t* nodes, int count, int max_len,
+                                         std::uint32_t pool_min, std::uint32_t pool_max) {
+  if (validate_active_chain(nodes, count, max_len) != count) return 0;
+  for (int i = 0; i < count; ++i) {
+    if (!addr_in_bullet_pool(nodes[i], pool_min, pool_max)) return 0;
+  }
+  return count;
+}
+
 // Head-node gate used when probing a candidate active slot (bytes[0..0x70)).
+// prev==0, sprite!=0, exists!=0, player<12.
 inline bool head_node_looks_active(const std::uint8_t* raw, std::size_t n) {
   if (!raw || n < k_cbullet_size) return false;
   const std::uint32_t prev = rd32_le(raw, Off::prev);
   const std::uint32_t exists = rd32_le(raw, Off::exists);
   const std::uint32_t sprite = rd32_le(raw, Off::sprite);
-  return prev == 0 && exists != 0 && sprite != 0;
+  const std::uint8_t player = raw[Off::player];
+  return prev == 0 && exists != 0 && sprite != 0 && player < k_max_players;
+}
+
+// Candidate head must pass the field gate and sit in the free-list-derived pool.
+inline bool active_head_candidate_ok(std::uint32_t head, const std::uint8_t* raw,
+                                     std::size_t n, std::uint32_t pool_min,
+                                     std::uint32_t pool_max) {
+  if (!addr_in_bullet_pool(head, pool_min, pool_max)) return false;
+  return head_node_looks_active(raw, n);
 }
 
 // Parse one CBullet into the shared view (verified offsets).
