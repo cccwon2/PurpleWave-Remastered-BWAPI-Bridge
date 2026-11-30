@@ -242,22 +242,18 @@ constexpr size_t selection_flash_timer = 15;
 constexpr size_t index = 16;
 constexpr size_t width = 18;
 constexpr size_t height = 19;
-// Bytes [20, 40) are SCR-specific and not broken out. Classic 1.16.1 packs
-// position @0x14 and pImagePrimary/mainGraphic @0x18 here; those names are
-// intentionally absent — do not invent SCR offsets for isAttackFrame wiring.
+// Bytes [20, 28) remain SCR-specific (position packing differs from classic
+// 1.16.1 @0x14). Verified on SC:R 1.23.10.13515 (Dragoon type=66, 10/10):
 constexpr size_t version_specific = 20;
+constexpr size_t main_graphic = 0x1C;  // uint32_t* → CImage (primary)
 }
-// No layout::Image / CImage::anim: SCR 13515 primary-image + iscript anim
-// offsets are not verified in this tree (EUD "Primary Image" is SCR-unsupported).
-//
-// Phase-2 diag (implemented, env-gated): PLUTO_DIAG_ISATTACKFRAME=1 enables
-// isattackframe_diag dumps to bridge.log on Zealot/Dragoon attack start:
-//   1) unit→sprite via Flingy::sprite @12 (verified); abort if sprite==0.
-//   2) dump Sprite[0,40) hex (IsBadReadPtr + SEH-guarded).
-//   3) each aligned u32 in [20,40) as candidate image ptr → dump ~128 front bytes.
-//   4) correlate idle→GndAttkInit(0x02)→GndAttkRpt(0x05) for CImage::anim /
-//      mainGraphic; then add named offsets here and wire Snapshot.
-// Cap ≤32 dumps. Classic @0x18 is NOT a default. Unset env → zero overhead.
+// CImage layout (partial). anim verified on SC:R 1.23.10.13515 via
+// PLUTO_DIAG_ISATTACKFRAME dumps (GndAttkInit=0x02 on cooldown rise).
+namespace Image {
+constexpr size_t anim = 0x16;  // uint8_t IscriptAnim
+}
+// Optional live dump still available: PLUTO_DIAG_ISATTACKFRAME=1 → bridge.log
+// (zero cost when unset). See isattackframe_diag.h.
 namespace Player {
 constexpr size_t size = 36;
 constexpr size_t id = 0;
