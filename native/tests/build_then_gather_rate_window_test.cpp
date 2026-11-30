@@ -28,8 +28,9 @@ int main() {
          "Gather/Return_Cargo use short windows");
   expect(kDefaultCombatDedupFrames == 6 && kDefaultCombatHotRateLimitFrames == 2,
          "short windows are hot=2 / dedup=6");
-  expect(!is_rate_limited_uct(UCT::Build) && !is_combat_micro_uct(UCT::Build),
-         "Build never rate-limited");
+  expect(is_combat_micro_uct(UCT::Build) && is_build_uct(UCT::Build)
+             && !is_rate_limited_uct(UCT::Build),
+         "Build uses short windows (not macro hot=24)");
 
   constexpr int kProbe = 11;
   constexpr int kMineral = 200;
