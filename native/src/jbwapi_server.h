@@ -12,11 +12,11 @@
 
 namespace jbwapi_server {
 
-// v2_rc15_rematch_menu_accept: post-match menu accepts + handshakes on
-// non-frame ticks while !connected so rematch starts connected=true. Retains
-// rc14 late MatchStart 30s wait, rc13 late-connect MatchStart, rc12 pipe
-// auto-detect, rc11 first-frame wait, rc10 events/map, rc9 snapshot.
-inline constexpr const char* revision = "jbwapi_server_v2_rc15_rematch_menu_accept";
+// v2_rc16_late_connect_two_round: in-game late connect at frame>0 handshakes
+// first (no MatchStart), then reissues MatchStart+units with 30s wait once
+// pipe_code_detected. Retains rc15 rematch menu accept, rc14 late MatchStart
+// wait, rc13 late-connect MatchStart, rc12 pipe auto-detect.
+inline constexpr const char* revision = "jbwapi_server_v2_rc16_late_connect_two_round";
 // Classic BWAPI Server.cpp uses PIPE_TIMEOUT=3000 for CreateNamedPipe; client
 // frame-done waits use the same order of magnitude so a killed Probe cannot
 // freeze the SCR game thread indefinitely. This is a disconnect fail policy,
@@ -77,7 +77,16 @@ public:
   DWORD client_wait_ms() const { return config_.client_wait_ms; }
   // Active wire size for this connected client (1 until first ACK detects 4).
   DWORD pipe_code_bytes() const { return pipe_code_bytes_; }
+  // True after the first successful frame_done ACK locks 1- or 4-byte wire size.
+  // Bridge uses this for late-connect round 2 (MatchStart only after handshake).
   bool pipe_code_detected() const { return pipe_code_detected_; }
+
+  // Round-2 gate: needs MatchStart, handshake done, match already advanced.
+  // See jbwapi_late_connect::ready_for_late_match_start.
+  bool ready_for_late_match_start(int last_frame) const {
+    return jbwapi_late_connect::ready_for_late_match_start(
+        client_needs_match_start_, pipe_code_detected_, last_frame);
+  }
 
   // Menu / out-of-match: keepalive + non-blocking accept. Never blocks the
   // game thread waiting for a client frame.
@@ -104,9 +113,9 @@ public:
   void disconnect_client(FILE* log, const char* reason);
 
   // True from client connect until a MatchStart-containing frame is ACKed.
-  // Bridge uses this with last_frame >= 0 (see jbwapi_late_connect.h) to
-  // reissue first-frame Snapshot for mid-match attaches. Early menu connect
-  // (last_frame < 0) still uses natural first=true.
+  // In-game late connect: round 1 (handshake) keeps this true; round 2
+  // (ready_for_late_match_start) reissues MatchStart then clears on ACK.
+  // Early menu connect (last_frame < 0) still uses natural first=true.
   bool client_needs_match_start() const { return client_needs_match_start_; }
 
   // Register bridge applicator for match-frame client commands. Menu frames

@@ -11,6 +11,7 @@
 #include "session.h"
 #include "native_fault.h"
 #include "jbwapi_server.h"
+#include "jbwapi_late_connect.h"
 #include "jbwapi_unit_commands.h"
 #include "commands.h"
 #include "isattackframe_diag.h"
@@ -428,22 +429,34 @@ void update_frame() {
     snapshot = std::make_unique<Snapshot>(external_server.game_data());
   }
   snapshot->ally_as_neutral = false;
-  // Rematch late connect: client attached after MatchStart was already emitted
-  // (and often never published). Reissue first-frame Snapshot so JBWAPI gets
-  // MatchStart + map/starts + current UnitDiscover/Create. Menu-early connect
-  // (connected before frame 0 ⇒ last_frame < 0) keeps the natural first path.
-  const bool late_match_start = external_server.running() &&
-      jbwapi_late_connect::should_reissue_match_start(
-          external_server.client_needs_match_start(), last_frame);
+  // In-game late connect (frame>0) is two rounds:
+  //   Round 1 (!pipe_code_detected): publish handshake only — do NOT reissue
+  //     MatchStart (Client::connect would consume it and clear needs → next
+  //     frame gets 3s without onStart).
+  //   Round 2 (pipe_code_detected && needs): reissue first-frame Snapshot so
+  //     JBWAPI gets MatchStart + map/starts + UnitDiscover/Create at 30s.
+  // Menu-early connect (last_frame < 0) keeps the natural first=true path.
+  const bool late_match_start =
+      external_server.running() && external_server.ready_for_late_match_start(last_frame);
   if (late_match_start) {
     snapshot->reset_unit_history_for_match_start();
     if (log_file) {
       std::fprintf(log_file,
           "{\"stage\":\"jbwapi_late_connect_match_start\",\"revision\":\"%s\",\"frame\":%d,"
-          "\"last_frame\":%d}\n",
+          "\"last_frame\":%d,\"pipe_code_detected\":true}\n",
           jbwapi_server::revision, frame, last_frame);
       std::fflush(log_file);
     }
+  } else if (external_server.running() &&
+             jbwapi_late_connect::is_late_connect_handshake_round(
+                 external_server.client_needs_match_start(),
+                 external_server.pipe_code_detected(), last_frame) &&
+             log_file) {
+    std::fprintf(log_file,
+        "{\"stage\":\"jbwapi_late_connect_handshake\",\"revision\":\"%s\",\"frame\":%d,"
+        "\"last_frame\":%d,\"pipe_code_detected\":false}\n",
+        jbwapi_server::revision, frame, last_frame);
+    std::fflush(log_file);
   }
   if (!snapshot->update(last_frame < 0 || late_match_start)) return;
 

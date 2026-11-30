@@ -1,7 +1,7 @@
-// Contract: rematch late connect at frame > 0 must reissue a first-frame
-// Snapshot (MatchStart + current unit birth events + MatchFrame). Models the
-// bridge path: client_needs_match_start && last_frame >= 0 → reset unit
-// history → update(first=true). No SCR / no named pipes.
+// Contract: rematch late connect at frame > 0 uses two rounds —
+// handshake (no MatchStart) then MatchStart + unit birth reissue at 30s.
+// Models bridge: ready_for_late_match_start(needs, pipe_detected, last_frame)
+// → reset unit history → update(first=true). No SCR / no named pipes.
 #include "jbwapi_late_connect.h"
 #include "snapshot.h"
 #include "snapshot_events.h"
@@ -50,15 +50,33 @@ bool seq_has(const Log& log, std::initializer_list<BWAPI::EventType::Enum> types
 }
 }  // namespace
 
-static void test_should_reissue_gate() {
+static void test_two_round_late_connect_gates() {
+  using jbwapi_late_connect::is_late_connect_handshake_round;
+  using jbwapi_late_connect::ready_for_late_match_start;
   using jbwapi_late_connect::should_reissue_match_start;
-  // Menu-early: connected before match → natural first=true (last_frame < 0).
-  expect(!should_reissue_match_start(true, -1), "early connect last_frame<0 no reissue");
-  expect(!should_reissue_match_start(false, -1), "no need + early");
-  // Mid-match late connect.
-  expect(should_reissue_match_start(true, 0), "late at frame0 boundary last_frame>=0");
-  expect(should_reissue_match_start(true, 120), "late at frame>0 reissue");
-  expect(!should_reissue_match_start(false, 120), "already got MatchStart");
+
+  // Menu-early: last_frame < 0 → neither round (natural first=true).
+  expect(!is_late_connect_handshake_round(true, false, -1), "early: not handshake round");
+  expect(!should_reissue_match_start(true, false, -1), "early: no reissue before detect");
+  expect(!should_reissue_match_start(true, true, -1), "early: no reissue even after detect");
+  expect(!ready_for_late_match_start(true, true, -1), "early: ready_for false");
+
+  // Round 1: needs + !detected + last_frame>=0 → handshake only, NO MatchStart.
+  expect(is_late_connect_handshake_round(true, false, 0), "round1 at frame0 boundary");
+  expect(is_late_connect_handshake_round(true, false, 120), "round1 at frame>0");
+  expect(!should_reissue_match_start(true, false, 120), "round1 must NOT reissue MatchStart");
+  expect(!ready_for_late_match_start(true, false, 120), "round1 not ready_for MatchStart");
+
+  // Round 2: needs + detected + last_frame>=0 → MatchStart reissue.
+  expect(!is_late_connect_handshake_round(true, true, 120), "round2 not handshake");
+  expect(should_reissue_match_start(true, true, 120), "round2 reissues MatchStart");
+  expect(ready_for_late_match_start(true, true, 0), "round2 ready at frame0 boundary");
+  expect(ready_for_late_match_start(true, true, 120), "round2 ready at frame>0");
+
+  // After MatchStart ACK: needs cleared.
+  expect(!is_late_connect_handshake_round(false, true, 120), "post-ACK not handshake");
+  expect(!should_reissue_match_start(false, true, 120), "post-ACK no reissue");
+  expect(!ready_for_late_match_start(false, true, 120), "post-ACK not ready");
 }
 
 static void test_menu_service_tick_gate() {
@@ -85,19 +103,32 @@ static void test_late_matchstart_frame_selects_first_frame_wait() {
   constexpr unsigned client_wait_ms = 3000;
   constexpr unsigned first_frame_wait_ms = 30000;
 
-  // frame>0 late rematch: needs MatchStart + this publish carries MatchStart.
-  // Menu may already have cleared first_frame_done_pending_ (false here).
-  expect(should_reissue_match_start(true, 50), "gate true at frame>0");
+  // Round 2: needs + detected → reissue; this publish carries MatchStart.
+  // Round-1 handshake already burned first_frame_done_pending_ (false here).
+  expect(should_reissue_match_start(true, true, 50), "round2 gate true at frame>0");
   expect(is_late_connect_match_start_frame(true, true), "late MatchStart frame");
   expect_eq(static_cast<int>(select_frame_done_wait_ms(
                 /*first_frame_done_pending=*/false,
                 /*frame_has_match_start=*/true,
                 /*client_needs_match_start=*/true, client_wait_ms, first_frame_wait_ms)),
             static_cast<int>(first_frame_wait_ms),
-            "late MatchStart frame uses first_frame_wait_ms");
+            "round2 MatchStart uses first_frame_wait_ms");
 
-  // Safety: pipe_code_detected consumed an earlier ACK (pending already false).
-  // Real MatchStart / onStart frame must still select first_frame_wait_ms.
+  // Round 1 handshake: pending extends wait; no MatchStart on the frame.
+  expect_eq(static_cast<int>(select_frame_done_wait_ms(
+                /*first_frame_done_pending=*/true,
+                /*frame_has_match_start=*/false,
+                /*client_needs_match_start=*/true, client_wait_ms, first_frame_wait_ms)),
+            static_cast<int>(first_frame_wait_ms), "round1 handshake pending extends");
+
+  // After round-1 ACK: pending false, needs still true, no MatchStart yet → 3s
+  // (must NOT burn 30s on bare needs before round-2 fill).
+  expect_eq(static_cast<int>(select_frame_done_wait_ms(false, false, true, client_wait_ms,
+                                                       first_frame_wait_ms)),
+            static_cast<int>(client_wait_ms),
+            "between rounds needs alone keeps client_wait_ms");
+
+  // Safety: MatchStart alone (needs already false) still keeps 30s.
   expect_eq(static_cast<int>(select_frame_done_wait_ms(
                 /*first_frame_done_pending=*/false,
                 /*frame_has_match_start=*/true,
@@ -105,22 +136,10 @@ static void test_late_matchstart_frame_selects_first_frame_wait() {
             static_cast<int>(first_frame_wait_ms),
             "MatchStart alone keeps first_frame_wait after prior ACK/detect");
 
-  // After that ACK: needs cleared, no MatchStart on later frames → client_wait.
+  // After MatchStart ACK: needs cleared, no MatchStart → client_wait.
   expect_eq(static_cast<int>(select_frame_done_wait_ms(false, false, false, client_wait_ms,
                                                        first_frame_wait_ms)),
             static_cast<int>(client_wait_ms), "post-MatchStart frames use client_wait_ms");
-
-  // needs=true without MatchStart and without pending must NOT burn 30s
-  // (bad-ACK / ordinary frames before reissue still use client_wait).
-  expect_eq(static_cast<int>(select_frame_done_wait_ms(false, false, true, client_wait_ms,
-                                                       first_frame_wait_ms)),
-            static_cast<int>(client_wait_ms),
-            "needs alone without MatchStart keeps client_wait_ms");
-
-  // first_frame_done_pending alone still extends (connect before MatchStart fill).
-  expect_eq(static_cast<int>(select_frame_done_wait_ms(true, false, true, client_wait_ms,
-                                                       first_frame_wait_ms)),
-            static_cast<int>(first_frame_wait_ms), "pending first-frame wait extends");
 }
 
 static void test_stale_history_without_reset_skips_birth() {
@@ -179,7 +198,7 @@ static void test_reset_clears_entry_info_flags() {
 }
 
 int main() {
-  test_should_reissue_gate();
+  test_two_round_late_connect_gates();
   test_menu_service_tick_gate();
   test_late_matchstart_frame_selects_first_frame_wait();
   test_stale_history_without_reset_skips_birth();

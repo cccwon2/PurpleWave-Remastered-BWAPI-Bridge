@@ -582,8 +582,9 @@ bool Server::publish_frame(FILE* log) {
     return false;
   }
   // BWEM / onStart can exceed default_client_wait_ms on MatchStart (including
-  // late rematch reissue at frame>0) or the first ACK after connect; later
-  // frames keep the configured (default 3s) deadline.
+  // late rematch reissue round 2) or the first ACK after connect; later frames
+  // keep the configured (default 3s) deadline. Round-1 late-connect handshake
+  // must not carry MatchStart — clearing needs here would leave round 2 at 3s.
   const bool has_match_start = frame_has_match_start();
   const DWORD wait_ms =
       frame_done_wait_ms(first_frame_done_pending_, has_match_start, client_needs_match_start_);
@@ -592,7 +593,8 @@ bool Server::publish_frame(FILE* log) {
     disconnect_client(log, "frame_done_timeout_or_drop");
     return false;
   }
-  // Client has now received MatchStart (or was already past it on this frame).
+  // Clear needs only when this frame carried MatchStart (round 2 / natural
+  // first). Handshake-only frames keep client_needs_match_start_ true.
   if (has_match_start) client_needs_match_start_ = false;
   // Observe-only: rate-limited endgame stall fields for Analyze-EndgameStall.ps1.
   // Must not alter ingress, GameData control fields, or apply/clear ordering.
