@@ -39,13 +39,20 @@ StarCraft: Remastered
 | 운영 도구 스위트 (`tools/`) | GUI, 통합 허브, 대시보드, HUD 오버레이, 리플레이 분석, 리포트 사이트, 프리셋, 진단, 리그전, 릴리스 패키징 |
 | 과거 인계 기록 (`docs/`) | 초기 [Pluto-Remastered-v2](https://github.com/cccwon2/Pluto-Remastered-v2) 연동 및 2026-11-17 인계 시점의 조사·검증 기록 보존 |
 
-### 네이티브 브리지 전투·명령 처리 상태
+### 네이티브 브리지 전투·명령·연속 경기 처리 상태
 
-- **지원 검증 봇**: PurpleWave (Java JAR), Stardust / BananaBrain (Native DLL/EXE)
-- **피격 상태 반영**: HP/실드 감소 및 SCR 이벤트 타이머 기반 `isUnderAttack()` (`recentlyAttacked`) 지원
-- **명령 필터링 분리**: 전투 마이크로(`Attack_*`, `Move`, `Right_Click_*`, `Stop`, `Hold_Position`, `Patrol`), 일꾼 채집/반납(`Gather`, `Return_Cargo`), 건설(`Build`, `Build_Addon`) 명령은 짧은 윈도우(`hot=2 / dedup=6`)와 타입·타겟 변경 시 즉시 통과 규칙을 적용하고, 기타 반복 명령에는 기본 윈도우(`hot=24 / dedup=48`)를 유지합니다.
+- **지원 검증 봇**: PurpleWave (Java JAR, 1바이트 파이프), Stardust / BananaBrain (Native DLL/EXE, 4바이트 파이프 자동 감지)
+- **전투 상태 반영**:
+  - `isUnderAttack()` (`recentlyAttacked`): HP/실드 감소 및 SCR 이벤트 타이머 기반 지원
+  - `isAttackFrame()`: SC:R 1.23.10.13515 라이브 덤프로 검증된 `CSprite::mainGraphic` (`0x1C`) → `CImage::anim` (`0x16`, `GndAttkInit`/`GndAttkRpt`/`AirAttkInit`/`AirAttkRpt`) 기반 판정 지원 (`PLUTO_DIAG_ISATTACKFRAME=1` 진단 덤프 옵션 유지)
+- **명령 필터링 분리**:
+  - 전투 마이크로(`Attack_*`, `Move`, `Right_Click_*`, `Stop`, `Hold_Position`, `Patrol`), 일꾼 채집/반납(`Gather`, `Return_Cargo`), 건설(`Build`, `Build_Addon`) 명령은 짧은 윈도우(`hot=2 / dedup=6`)와 타입·타겟 변경 시 즉시 통과 규칙을 적용합니다.
+  - 유휴 일꾼(`isIdle`)에 대한 `Gather` / `Return_Cargo` / `Right_Click_*` 재시도는 `dedup` / `hot_rate_limit`을 우회해 건물 소환·자원 전환 직후 멈춤 현상을 방지합니다.
+  - 기타 반복 명령에는 기본 윈도우(`hot=24 / dedup=48`)를 유지합니다.
+- **연속 경기(리매치) 안정화**:
+  - 경기 종료 후 메뉴 틱에서 새 클라이언트 파이프 연결과 핸드셰이크(`menu_frame_done`)를 즉시 수락해 다음 경기가 `frame=0`부터 `connected=true`로 시작됩니다.
+  - 인게임 지연 연결(`frame > 0`) 시에도 1회차 핸드셰이크 → 2회차 `MatchStart`/유닛 재발행 + 30초 `onStart()` 대기로 안전하게 복구됩니다.
 - **알려진 제한 사항**:
-  - `isAttackFrame()`은 `CSprite::mainGraphic` / `CImage::anim` 오프셋 확정 전까지 쿨다운 증가 프록시로 동작합니다 (`PLUTO_DIAG_ISATTACKFRAME=1` env 게이트 진단 지원).
   - `bullets` 스냅샷은 아직 미구현 상태입니다.
 
 ## 2. PurpleWave AI 및 BWAPI 봇 연결
@@ -178,7 +185,7 @@ pwsh -File scripts/Build-Probe.ps1
 
 Maven으로 직접 빌드할 수도 있습니다.
 
-```bash
+```powershell
 git submodule update --init --recursive
 mvn verify
 ```
