@@ -73,6 +73,7 @@ if(JBWAPI_HOST_OK)
     src/bridge.cpp
     src/snapshot.cpp
     src/isattackframe_diag.cpp
+    src/bullets_diag.cpp
     src/jbwapi_server.cpp)
   target_link_libraries(jbwapi-scr PRIVATE bwapi_client minhook command_translation bcrypt user32 gdi32)
   jbwapi_msvc_warnings(jbwapi-scr)
@@ -207,6 +208,13 @@ if(BUILD_TESTING)
   jbwapi_msvc_warnings(snapshot-conversion-test)
   add_test(NAME snapshot-conversion COMMAND snapshot-conversion-test)
 
+  # GameData::bullets[100] mapping + Case B diag helpers (no SCR).
+  add_executable(bullet-snapshot-test tests/bullet_snapshot_test.cpp)
+  target_include_directories(bullet-snapshot-test PRIVATE "${SRC}" "${BW}/include")
+  target_compile_definitions(bullet-snapshot-test PRIVATE NOMINMAX)
+  jbwapi_msvc_warnings(bullet-snapshot-test)
+  add_test(NAME bullet-snapshot COMMAND bullet-snapshot-test)
+
   # Event emit order + map/vision tile decode vs BWAPI 4.4 (no SCR).
   add_executable(snapshot-events-map-test tests/snapshot_events_map_test.cpp)
   target_include_directories(snapshot-events-map-test PRIVATE "${SRC}" "${BW}/include")
@@ -242,6 +250,7 @@ if(BUILD_TESTING)
   # <cstddef>/<cstdint>/… before MSVC. Skip Windows-only headers
   # (file_hash.h, jbwapi_server.h, scr_profile_13515_x86.h).
   set(JBWAPI_STANDALONE_HEADERS
+    bullets_diag.h
     commands.h
     isattackframe_diag.h
     jbwapi_late_connect.h
@@ -256,6 +265,7 @@ if(BUILD_TESTING)
     unit_commands_result_log.h
     worker_timing.h)
   set(JBWAPI_STANDALONE_BWAPI_HEADERS
+    bullet_snapshot.h
     snapshot.h
     snapshot_convert.h
     snapshot_events.h)
