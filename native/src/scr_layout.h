@@ -249,6 +249,17 @@ constexpr size_t version_specific = 20;
 }
 // No layout::Image / CImage::anim: SCR 13515 primary-image + iscript anim
 // offsets are not verified in this tree (EUD "Primary Image" is SCR-unsupported).
+//
+// Phase-2 unblocker (design only — do not implement without confirmation):
+// One-shot live diag on Zealot/Dragoon attack (gate e.g. env PLUTO_DIAG_ISATTACKFRAME=1):
+//   1) unit→sprite via Flingy::sprite @12 (verified); abort if sprite==0.
+//   2) dump Sprite[0,40) hex once per selected unit.
+//   3) treat each aligned u32 in [20,40) as a candidate image ptr; if non-null
+//      and in-process, dump ~128 bytes at that address (no offset assumed).
+//   4) over idle→GndAttkInit(0x02)→GndAttkRpt(0x05) frames, find a u8 that
+//      tracks IscriptAnim; that byte = CImage::anim, its object = mainGraphic.
+//   5) only then add named Sprite/Image offsets here and wire Snapshot.
+// Cap dumps (e.g. ≤32 lines) then auto-disable. Classic @0x18 is NOT a default.
 namespace Player {
 constexpr size_t size = 36;
 constexpr size_t id = 0;
