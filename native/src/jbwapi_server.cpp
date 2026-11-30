@@ -17,7 +17,7 @@ void log_json(FILE* log, const char* stage, const char* detail) {
 
 // Building type ranges mirror jbwapi_unit_commands.h is_building_type (observe-only).
 bool is_building_type_id(int type) {
-  return (type >= 106 && type <= 152) || (type >= 154 && type <= 175) || type == 131;
+  return (type >= 106 && type <= 152) || (type >= 154 && type <= 175);
 }
 
 // Rate-limited endgame observation. Does not mutate GameData or control flow.
@@ -33,7 +33,12 @@ void log_endgame_stall_diag(BWAPI::GameData* data, FILE* log) {
   };
   CoordHit tops[8]{};
   int top_used = 0;
-  for (int i = 0; i < data->unitCommandCount; ++i) {
+  int unit_command_n = data->unitCommandCount;
+  if (unit_command_n < 0) unit_command_n = 0;
+  if (unit_command_n > BWAPI::GameData::MAX_UNIT_COMMANDS) {
+    unit_command_n = BWAPI::GameData::MAX_UNIT_COMMANDS;
+  }
+  for (int i = 0; i < unit_command_n; ++i) {
     const auto& c = data->unitCommands[i];
     // UnitCommandTypes::Enum ids (Attack_Move=0 … Right_Click_Unit=31). Use
     // plain ints — MSVC rejects `using Alias = …::Enum` because Enum is a
@@ -117,7 +122,10 @@ void log_endgame_stall_diag(BWAPI::GameData* data, FILE* log) {
   }
 
   int match_end_events = 0;
-  for (int i = 0; i < data->eventCount; ++i) {
+  int event_n = data->eventCount;
+  if (event_n < 0) event_n = 0;
+  if (event_n > BWAPI::GameData::MAX_EVENTS) event_n = BWAPI::GameData::MAX_EVENTS;
+  for (int i = 0; i < event_n; ++i) {
     if (data->events[i].type == BWAPI::EventType::MatchEnd) ++match_end_events;
   }
 
@@ -409,7 +417,10 @@ void Server::set_client_ingress_handler(ClientIngressHandler handler, void* user
 
 bool Server::frame_has_match_start() const {
   if (!data_) return false;
-  for (int i = 0; i < data_->eventCount; ++i) {
+  int event_n = data_->eventCount;
+  if (event_n < 0) event_n = 0;
+  if (event_n > BWAPI::GameData::MAX_EVENTS) event_n = BWAPI::GameData::MAX_EVENTS;
+  for (int i = 0; i < event_n; ++i) {
     if (data_->events[i].type == BWAPI::EventType::MatchStart) return true;
   }
   return false;
@@ -533,12 +544,19 @@ bool Server::read_frame_code(int expected, DWORD timeout_ms, FILE* log, const ch
         // value holds the bytes already copied (little-endian partial int).
         // For a normal 4-byte code request this path is rare (message > 4).
       }
+      // PIPE_READMODE_MESSAGE: ReadFile of 1 byte with more left returns
+      // FALSE + ERROR_MORE_DATA and drained==1. Keep draining until the
+      // final TRUE (end of message), timeout, or a hard failure.
       unsigned char drain = 0;
       DWORD drained = 0;
       DWORD total = read;
-      while (ReadFile(pipe_, &drain, 1, &drained, nullptr) && drained == 1) {
-        ++total;
+      for (;;) {
         if (elapsed_ms(start) >= timeout_ms) break;
+        const BOOL drain_ok = ReadFile(pipe_, &drain, 1, &drained, nullptr);
+        const DWORD drain_err = drain_ok ? ERROR_SUCCESS : GetLastError();
+        if (!(drain_ok || drain_err == ERROR_MORE_DATA) || drained == 0) break;
+        ++total;
+        if (drain_ok) break;  // last byte of the message
       }
       if (!pipe_code_detected_ && value == expected &&
           (total == default_pipe_code_bytes || total == cpp_pipe_code_bytes)) {
@@ -648,6 +666,8 @@ void Server::prepare_rematch(FILE* log) {
   if (data_) {
     data_->isInGame = false;
     data_->eventCount = 0;
+    // Drop stale commands from a prior match so they cannot leak into rematch.
+    clear_client_ingress();
   }
   update_keepalive();
   // Last-chance accept + menu_frame_done when post-match menu ticks never
