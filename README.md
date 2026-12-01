@@ -63,8 +63,10 @@ StarCraft: Remastered
 | 봇 | 프로토콜 | 실전 검증 경기 | 명령·운영 특징 (로그 실측) | 검증 결과 |
 |---|---|---|---|---|
 | **Stardust** | C++ (4바이트) | 4연속 리매치 및 18분 PvP 장기전 (`frame 25,800+`) | 130,648+ 패킷 (`ingress ~150~200/초`), 단단한 기본기·정석 매크로 운영형 | `rejected=0`, `unsupported=0`, `bullets` 정상 |
-| **PurpleWave** | Java (1바이트) | 4연속 리매치 (~20.4분, 최장 `frame 12,142`) 및 5회차 재연결 | 합산 73,134 패킷 (`ingress` 80,355; encoded ~46–49% / deduped ~51–54%), `translate_rejects=0` / `sentinel_filtered=0` / frame drop 0, 고빈도 마이크로·다양한 빌드 | `rejected=0`, `unsupported=0`, `bullets` 4/4 정상 |
+| **PurpleWave** | Java (1바이트) | 6연속 리매치 (~57.4분 / 81,948 frames, 최장 Match 6 `frame 52,772` / ~36.9분) 및 7회차 재연결 | 합산 707,930 패킷 (`ingress` 626,736; encoded 368,090 / 58.7%; deduped 258,510; rate-limited 136; 최장전 634,762 패킷·`ingress` 546,364 / encoded 60.4% / deduped 216,368 / rate-limited 131), `translate_rejects=0` / `sentinel_filtered=0` / frame drop 0 (`delta:1`, 3,429 ticks) / timeout·exception 0, 고빈도 마이크로·다양한 빌드 | `rejected=0`, `unsupported=0`, `bullets_pool_resolved`(`free_count:100`)+`active_seen` 5/5 정상(Match 5는 `frame 13` 종료) |
 | **BananaBrain** | C++ (4바이트) | 4연속 리매치 및 16.4분 PvT 장기전 (`frame 23,571`) | 합산 96,518 패킷 (피크 `ingress 433/초`), 평상시 절제된 명령·교전 시 집중 급증하는 실속형 | `rejected=0`, `unsupported=0`, `bullets` 정상 |
+
+PurpleWave 최종 6연속 실측은 PR #70–#73 및 #75(`bridge.cpp` log null-guards / SHM clamp / ExceptionInformation) harden 이후 브리지 기준이며, Linux 오프라인 CTest 39/39입니다.
 
 ## 2. PurpleWave AI 및 BWAPI 봇 연결
 
