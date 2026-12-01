@@ -34,7 +34,7 @@ StarCraft: Remastered
 
 | 영역 | 상태 |
 |---|---|
-| 네이티브 브리지 (`native/`) | 이 저장소에 통합 완료 (`Build-NativeBridge.ps1`으로 Win32 `pluto-scr.dll` 단독 빌드 및 CTest 검증, 플랫폼 독립 헤더 단독 include CTest 포함 총 38개 CTest) |
+| 네이티브 브리지 (`native/`) | 이 저장소에 통합 완료 (`Build-NativeBridge.ps1`으로 Win32 `pluto-scr.dll` 단독 빌드 및 CTest 검증, 플랫폼 독립 헤더 단독 include CTest 포함 총 39개 CTest) |
 | 범용 봇 런처 (`scripts/`) | Java JAR / Native EXE 봇 원클릭 실행, 매치 리포트, 연속 대전 지원 |
 | 운영 도구 스위트 (`tools/`) | GUI, 통합 허브, 대시보드, HUD 오버레이, 리플레이 분석, 리포트 사이트, 프리셋, 진단, 리그전, 릴리스 패키징 |
 | 과거 인계 기록 (`docs/`) | 초기 [Pluto-Remastered-v2](https://github.com/cccwon2/Pluto-Remastered-v2) 연동 및 2026-11-17 인계 시점의 조사·검증 기록 보존 |
@@ -45,7 +45,7 @@ StarCraft: Remastered
 - **전투 상태 반영**:
   - `isUnderAttack()` (`recentlyAttacked`): HP/실드 감소 및 SCR 이벤트 타이머 기반 지원
   - `isAttackFrame()`: SC:R 1.23.10.13515 라이브 덤프로 검증된 `CSprite::mainGraphic` (`0x1C`) → `CImage::anim` (`0x16`, `GndAttkInit`/`GndAttkRpt`/`AirAttkInit`/`AirAttkRpt`) 기반 판정 지원 (`PLUTO_DIAG_ISATTACKFRAME=1` 진단 덤프 옵션 유지)
-  - `bullets` (`Broodwar->getBullets()`): `GameData::bullets[100]`를 매 프레임 100-slot `CBullet` 풀에서 직접 스캔해 채움. `first_free_bullet` (`0x00b94a4c`) free-list로 경기당 1회 `pool_base`를 확정(`free_count >= 50`, `(node - pool_min) % 0x70 == 0`, `pool_max - pool_min < 100 * 0x70`)한 뒤, `pool_base + i * 0x70`을 SEH로 읽어 `sprite != 0`·`exists != 0`·`player < 12`인 활성 슬롯만 채움(리매치 시 캐시 리셋, 클래식 `0x70` 레이아웃: 방향 `0x21`, 속도 `0x38`/`0x3C`, `source`/`target` 유닛 ID 매핑, `PLUTO_DIAG_BULLETS=1` 진단 옵션은 미설정 시 no-op).
+  - `bullets` (`Broodwar->getBullets()`): `GameData::bullets[100]`를 매 프레임 100-slot `CBullet` 풀에서 직접 스캔해 채움. `first_free_bullet` (`0x00b94a4c`) free-list로 경기당 1회 `pool_base`를 확정(`free_count == 100` 또는 `(pool_max - pool_min) == 99 * 0x70`, `(node - pool_min) % 0x70 == 0`)한 뒤, 100-slot(11,200바이트) 일괄 SEH 복사(실패 시 슬롯별 fallback)로 읽어 user-ptr `sprite`·`exists != 0`·`player < 12`인 활성 슬롯만 채움(리매치 시 캐시 리셋, 클래식 `0x70` 레이아웃: 방향 `0x21`, 속도 `0x38`/`0x3C`, `source`/`target` 유닛 ID 매핑, `PLUTO_DIAG_BULLETS=1` 진단 옵션은 미설정 시 no-op).
 - **명령 필터링 분리**:
   - 전투 마이크로(`Attack_*`, `Move`, `Right_Click_*`, `Stop`, `Hold_Position`, `Patrol`), 일꾼 채집/반납(`Gather`, `Return_Cargo`), 건설(`Build`, `Build_Addon`) 명령은 짧은 윈도우(`hot=2 / dedup=6`)와 타입·타겟 변경 시 즉시 통과 규칙을 적용합니다.
   - 유휴 일꾼(`isIdle`)에 대한 `Gather` / `Return_Cargo` / `Right_Click_*` 재시도는 `dedup` / `hot_rate_limit`을 우회해 건물 소환·자원 전환 직후 멈춤 현상을 방지합니다.
@@ -56,14 +56,14 @@ StarCraft: Remastered
 - **`bridge.log` 기본 로깅 경량화 (`log_verbosity=0`)**:
   - 기본 요약 모드(`log_verbosity=0`)에서는 매 프레임 `jbwapi_client_commands_apply`를 생략하고, `jbwapi_unit_commands_result`를 24프레임(약 1초) 주기 누적 합계 + 거절(`rejected`/`unsupported`) 및 경기 종료 시 즉시 flush로 출력해 디스크 I/O와 로그 용량을 약 80% 절감합니다 (`Export-MatchReport.ps1` 합계 정합성 유지, `log_verbosity >= 1`에서는 기존 매 프레임 출력).
 - **알려진 제한 사항**:
-  - `bullets` `pool_base`는 `0x00b94a4c` free-list에서 경기당 1회 캐시합니다. free-list가 짧으면(`free_count < 50`) 캐시되기 전까지 배열은 비어 있습니다.
+  - `bullets` `pool_base`는 `0x00b94a4c` free-list에서 경기당 1회 캐시합니다. `free_count == 100`이거나 full-span(`(pool_max - pool_min) == 99 * 0x70`)이 아니면 캐시되기 전까지 배열은 비어 있습니다.
 
 ### SC:R 1.23.10.13515 주요 봇 실전 검증 요약
 
 | 봇 | 프로토콜 | 실전 검증 경기 | 명령·운영 특징 (로그 실측) | 검증 결과 |
 |---|---|---|---|---|
 | **Stardust** | C++ (4바이트) | 4연속 리매치 및 18분 PvP 장기전 (`frame 25,800+`) | 130,648+ 패킷 (`ingress ~150~200/초`), 단단한 기본기·정석 매크로 운영형 | `rejected=0`, `unsupported=0`, `bullets` 정상 |
-| **PurpleWave** | Java (1바이트) | 6연속 리매치 및 16.8분 PvT 장기전 (`frame 24,186`) | 단일 경기 186,118 패킷 (합산 22만+, 피크 `ingress 487/초`), 고빈도 마이크로·다양한 빌드 | `rejected=0`, `unsupported=0`, `bullets` 정상 |
+| **PurpleWave** | Java (1바이트) | 4연속 리매치 (~20.4분, 최장 `frame 12,142`) 및 5회차 재연결 | 합산 73,134 패킷 (`ingress` 80,355; encoded ~46–49% / deduped ~51–54%), `translate_rejects=0` / `sentinel_filtered=0` / frame drop 0, 고빈도 마이크로·다양한 빌드 | `rejected=0`, `unsupported=0`, `bullets` 4/4 정상 |
 | **BananaBrain** | C++ (4바이트) | 4연속 리매치 및 16.4분 PvT 장기전 (`frame 23,571`) | 합산 96,518 패킷 (피크 `ingress 433/초`), 평상시 절제된 명령·교전 시 집중 급증하는 실속형 | `rejected=0`, `unsupported=0`, `bullets` 정상 |
 
 ## 2. PurpleWave AI 및 BWAPI 봇 연결
