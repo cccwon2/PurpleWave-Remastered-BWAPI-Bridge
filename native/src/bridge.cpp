@@ -96,6 +96,9 @@ void maybe_rotate_log() {
   std::fflush(log_file);
   std::fclose(log_file);
   log_file = nullptr;
+  isattackframe_diag::set_log(nullptr);
+  bullets_diag::set_log(nullptr);
+  bullets_reader::set_log(nullptr);
   const auto rotated = log_directory / "bridge.log.1";
   std::error_code ec;
   std::filesystem::remove(rotated, ec);
@@ -162,15 +165,19 @@ void finish_match(const char* reason = "unspecified") {
     external_server.note_match_end(won, log_file);
     // MatchEnd publish may apply one more ingress frame — drain again.
     flush_unit_commands_result_acc(last_frame);
-    std::fprintf(log_file,
-        "{\"stage\":\"jbwapi_match_end_published\",\"revision\":\"%s\",\"reason\":\"%s\",\"winner\":%s}\n",
-        jbwapi_server::revision, reason, won ? "true" : "false");
+    if (log_file) {
+      std::fprintf(log_file,
+          "{\"stage\":\"jbwapi_match_end_published\",\"revision\":\"%s\",\"reason\":\"%s\",\"winner\":%s}\n",
+          jbwapi_server::revision, reason, won ? "true" : "false");
+    }
   }
   restore_speed();
   command_deduper.reset();
-  std::fprintf(log_file, "{\"stage\":\"match_end\",\"frame\":%d,\"winner\":%s,\"packets_submitted\":%u}\n",
-      last_frame, won ? "true" : "false", submitted_packets);
-  std::fflush(log_file);
+  if (log_file) {
+    std::fprintf(log_file, "{\"stage\":\"match_end\",\"frame\":%d,\"winner\":%s,\"packets_submitted\":%u}\n",
+        last_frame, won ? "true" : "false", submitted_packets);
+    std::fflush(log_file);
+  }
 }
 
 void leave_now(int self) {
@@ -238,6 +245,15 @@ void log_jbwapi_build_hold_state(BWAPI::GameData* d, FILE* log) {
 
 void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
   if (!d || !snapshot) return;
+  if (d->commandCount < 0) d->commandCount = 0;
+  if (d->commandCount > BWAPI::GameData::MAX_COMMANDS)
+    d->commandCount = BWAPI::GameData::MAX_COMMANDS;
+  if (d->unitCommandCount < 0) d->unitCommandCount = 0;
+  if (d->unitCommandCount > BWAPI::GameData::MAX_UNIT_COMMANDS)
+    d->unitCommandCount = BWAPI::GameData::MAX_UNIT_COMMANDS;
+  if (d->stringCount < 0) d->stringCount = 0;
+  if (d->stringCount > BWAPI::GameData::MAX_STRINGS)
+    d->stringCount = BWAPI::GameData::MAX_STRINGS;
   for (int i = 0; i < d->commandCount; ++i) {
     const auto& c = d->commands[i];
     using CT = BWAPIC::CommandType::Enum;
@@ -247,8 +263,8 @@ void apply_jbwapi_client_ingress(BWAPI::GameData* d, FILE* log, void*) {
         std::fprintf(log,
             "{\"stage\":\"jbwapi_client_text\",\"frame\":%d,\"command_type\":\"%s\",\"text\":\"",
             d->frameCount, c.type == CT::Printf ? "Printf" : "SendText");
-        for (const char* p = text; *p; ++p) {
-          const unsigned char ch = static_cast<unsigned char>(*p);
+        for (size_t n = 0; n < sizeof(d->strings[0]) && text[n]; ++n) {
+          const unsigned char ch = static_cast<unsigned char>(text[n]);
           if (ch == '\\' || ch == '"') std::fputc('\\', log);
           if (ch >= 32 && ch < 127) std::fputc(ch, log);
           else std::fprintf(log, "\\u%04x", ch);
@@ -443,7 +459,9 @@ void update_frame() {
   if (last_frame >= 0 && !allow_team && session_has_local_ally(session)) {
     print_local({u8"JBWAPI bridge stopped: a local ally appeared.",
         u8"Use a 1v1 lobby for the external client."});
-    std::fprintf(log_file, "{\"stage\":\"ai_stopped\",\"reason\":\"local_alliance_changed\",\"frame\":%d}\n", frame);
+    if (log_file) {
+      std::fprintf(log_file, "{\"stage\":\"ai_stopped\",\"reason\":\"local_alliance_changed\",\"frame\":%d}\n", frame);
+    }
     finish_match("local_alliance_changed");
     return;
   }
@@ -451,25 +469,29 @@ void update_frame() {
   if (last_frame < 0) {
     if (const auto reason = session_rejection(session, allow_multiplayer, false, allow_team)) {
       if (!unsupported_session_reported) {
-        std::fprintf(log_file,
-            "{\"stage\":\"session_skipped\",\"reason\":\"%s\",\"game_type\":%u,\"game_type_name\":\"%s\","
-            "\"self\":%u,\"multiplayer\":%s,\"multiplayer_enabled\":%s,\"player_types\":[",
-            reason, session.game_type, session_game_type(session.game_type), session.self,
-            session.multiplayer ? "true" : "false", allow_multiplayer ? "true" : "false");
-        for (unsigned i = 0; i < 8; ++i) std::fprintf(log_file, "%s%u", i ? "," : "", session.players[i]);
-        std::fprintf(log_file, "]}\n");
-        std::fflush(log_file);
+        if (log_file) {
+          std::fprintf(log_file,
+              "{\"stage\":\"session_skipped\",\"reason\":\"%s\",\"game_type\":%u,\"game_type_name\":\"%s\","
+              "\"self\":%u,\"multiplayer\":%s,\"multiplayer_enabled\":%s,\"player_types\":[",
+              reason, session.game_type, session_game_type(session.game_type), session.self,
+              session.multiplayer ? "true" : "false", allow_multiplayer ? "true" : "false");
+          for (unsigned i = 0; i < 8; ++i) std::fprintf(log_file, "%s%u", i ? "," : "", session.players[i]);
+          std::fprintf(log_file, "]}\n");
+          std::fflush(log_file);
+        }
         unsupported_session_reported = true;
         print_local({std::string("Session skipped: ") + reason});
       }
       return;
     }
     unsupported_session_reported = false;
-    std::fprintf(log_file,
-        "{\"stage\":\"session_accepted\",\"multiplayer\":%s,\"self\":%u,\"game_type\":%u,\"participants\":%u,"
-        "\"jbwapi_server\":true}\n",
-        session.multiplayer ? "true" : "false", session.self, session.game_type,
-        session_participant_count(session));
+    if (log_file) {
+      std::fprintf(log_file,
+          "{\"stage\":\"session_accepted\",\"multiplayer\":%s,\"self\":%u,\"game_type\":%u,\"participants\":%u,"
+          "\"jbwapi_server\":true}\n",
+          session.multiplayer ? "true" : "false", session.self, session.game_type,
+          session_participant_count(session));
+    }
   }
 
   native_fault::phase(native_fault::Phase::snapshot);
@@ -521,9 +543,11 @@ void update_frame() {
   if (!snapshot->update(last_frame < 0 || late_match_start)) return;
 
   if (last_frame < 0) {
-    std::fprintf(log_file, "{\"stage\":\"jbwapi_server_skip_pluto\",\"revision\":\"%s\",\"frame\":%d}\n",
-        jbwapi_server::revision, snapshot->data->frameCount);
-    std::fflush(log_file);
+    if (log_file) {
+      std::fprintf(log_file, "{\"stage\":\"jbwapi_server_skip_pluto\",\"revision\":\"%s\",\"frame\":%d}\n",
+          jbwapi_server::revision, snapshot->data->frameCount);
+      std::fflush(log_file);
+    }
   }
 
   if (external_server.running()) {
@@ -538,12 +562,14 @@ void update_frame() {
   auto& d = *snapshot->data;
   // Heartbeat once per second (and first frames). Avoids per-frame growth.
   if (frame < 3 || frame % 24 == 0) {
-    std::fprintf(log_file,
-        "{\"frame\":%d,\"delta\":%d,\"map_width\":%d,\"map_height\":%d,\"self\":%d,\"race\":%d,"
-        "\"minerals\":%d,\"initial_units\":%d,\"events\":%d,\"packets_submitted\":%u,\"jbwapi_server\":true}\n",
-        frame, frame - last_frame, d.mapWidth, d.mapHeight, d.self, d.players[d.self].race,
-        d.players[d.self].minerals, d.initialUnitCount, d.eventCount, submitted_packets);
-    std::fflush(log_file);
+    if (log_file) {
+      std::fprintf(log_file,
+          "{\"frame\":%d,\"delta\":%d,\"map_width\":%d,\"map_height\":%d,\"self\":%d,\"race\":%d,"
+          "\"minerals\":%d,\"initial_units\":%d,\"events\":%d,\"packets_submitted\":%u,\"jbwapi_server\":true}\n",
+          frame, frame - last_frame, d.mapWidth, d.mapHeight, d.self, d.players[d.self].race,
+          d.players[d.self].minerals, d.initialUnitCount, d.eventCount, submitted_packets);
+      std::fflush(log_file);
+    }
     maybe_rotate_log();
   }
   last_frame = frame;
@@ -566,19 +592,34 @@ void guarded_frame_cpp(bool frame) {
   } catch (const std::exception& e) {
     failed = true;
     restore_speed();
-    std::fprintf(log_file, "C++ failure: %s\n", e.what());
-    std::fflush(log_file);
+    if (log_file) {
+      std::fprintf(log_file, "C++ failure: %s\n", e.what());
+      std::fflush(log_file);
+    }
   }
 }
 
 LONG diagnose(EXCEPTION_POINTERS* p) {
   failed = true;
   restore_speed();
-  std::fprintf(log_file,
-      "{\"failure\":\"bridge_exception\",\"code\":%lu,\"address\":\"%p\",\"access\":%lu,\"target\":\"%08lx\"}\n",
-      p->ExceptionRecord->ExceptionCode, p->ExceptionRecord->ExceptionAddress,
-      p->ExceptionRecord->ExceptionInformation[0], p->ExceptionRecord->ExceptionInformation[1]);
-  std::fflush(log_file);
+  if (log_file) {
+    DWORD code = 0;
+    void* address = nullptr;
+    ULONG_PTR access = 0;
+    ULONG_PTR target = 0;
+    if (p && p->ExceptionRecord) {
+      code = p->ExceptionRecord->ExceptionCode;
+      address = p->ExceptionRecord->ExceptionAddress;
+      if (p->ExceptionRecord->NumberParameters >= 1)
+        access = p->ExceptionRecord->ExceptionInformation[0];
+      if (p->ExceptionRecord->NumberParameters >= 2)
+        target = p->ExceptionRecord->ExceptionInformation[1];
+    }
+    std::fprintf(log_file,
+        "{\"failure\":\"bridge_exception\",\"code\":%lu,\"address\":\"%p\",\"access\":%lu,\"target\":\"%08lx\"}\n",
+        code, address, static_cast<unsigned long>(access), static_cast<unsigned long>(target));
+    std::fflush(log_file);
+  }
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -650,26 +691,30 @@ DWORD WINAPI initialize(void*) {
   isattackframe_diag::set_log(log_file);
   bullets_diag::set_log(log_file);
   bullets_reader::set_log(log_file);
-  std::fprintf(log_file,
-      "{\"stage\":\"initializing\",\"pid\":%lu,\"mode\":\"jbwapi_server\",\"revision\":\"%s\","
-      "\"extract\":\"standalone_native\",\"log_verbosity\":%d,\"log_max_kb\":%d,"
-      "\"dedup_window_frames\":%d,\"hot_rate_limit_frames\":%d,"
-      "\"combat_dedup_window_frames\":%d,\"combat_hot_rate_limit_frames\":%d,"
-      "\"allow_multiplayer\":%s,\"allow_team\":%s,"
-      "\"isattackframe_diag\":%s,\"bullets_diag\":%s}\n",
-      GetCurrentProcessId(), jbwapi_server::revision, log_verbosity,
-      log_max_kb, command_deduper.window_frames, command_deduper.hot_rate_limit_frames,
-      command_deduper.combat_window_frames, command_deduper.combat_hot_rate_limit_frames,
-      allow_multiplayer ? "true" : "false", allow_team ? "true" : "false",
-      isattackframe_diag::enabled() ? "true" : "false",
-      bullets_diag::enabled() ? "true" : "false");
-  std::fflush(log_file);
+  if (log_file) {
+    std::fprintf(log_file,
+        "{\"stage\":\"initializing\",\"pid\":%lu,\"mode\":\"jbwapi_server\",\"revision\":\"%s\","
+        "\"extract\":\"standalone_native\",\"log_verbosity\":%d,\"log_max_kb\":%d,"
+        "\"dedup_window_frames\":%d,\"hot_rate_limit_frames\":%d,"
+        "\"combat_dedup_window_frames\":%d,\"combat_hot_rate_limit_frames\":%d,"
+        "\"allow_multiplayer\":%s,\"allow_team\":%s,"
+        "\"isattackframe_diag\":%s,\"bullets_diag\":%s}\n",
+        GetCurrentProcessId(), jbwapi_server::revision, log_verbosity,
+        log_max_kb, command_deduper.window_frames, command_deduper.hot_rate_limit_frames,
+        command_deduper.combat_window_frames, command_deduper.combat_hot_rate_limit_frames,
+        allow_multiplayer ? "true" : "false", allow_team ? "true" : "false",
+        isattackframe_diag::enabled() ? "true" : "false",
+        bullets_diag::enabled() ? "true" : "false");
+    std::fflush(log_file);
+  }
 
   try {
     if (GetPrivateProfileIntW(L"pluto", L"jbwapi_server", 1, (directory / L"bridge.ini").c_str()) == 0) {
-      std::fprintf(log_file,
-          "{\"stage\":\"jbwapi_server_forced\",\"revision\":\"%s\",\"note\":\"standalone DLL ignores jbwapi_server=0\"}\n",
-          jbwapi_server::revision);
+      if (log_file) {
+        std::fprintf(log_file,
+            "{\"stage\":\"jbwapi_server_forced\",\"revision\":\"%s\",\"note\":\"standalone DLL ignores jbwapi_server=0\"}\n",
+            jbwapi_server::revision);
+      }
     }
     wchar_t executable[32768]{};
     GetModuleFileNameW(nullptr, executable, 32768);
@@ -683,17 +728,22 @@ DWORD WINAPI initialize(void*) {
     if (!external_server.start(sc, log_file))
       throw std::runtime_error("Failed to start JBWAPI shared-memory server");
   } catch (const std::exception& e) {
-    std::fprintf(log_file, "Initialization rejected: %s\n", e.what());
-    std::fflush(log_file);
+    if (log_file) {
+      std::fprintf(log_file, "Initialization rejected: %s\n", e.what());
+      std::fflush(log_file);
+    }
     return 2;
   }
 
   const auto target = scr::read<uintptr_t>(scr::addr(0xdd01c4));
   const auto expected = reinterpret_cast<uintptr_t>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetTickCount"));
-  std::fprintf(log_file, "{\"timing_import\":\"%p\",\"winapi\":\"%p\"}\n",
-      reinterpret_cast<void*>(target), reinterpret_cast<void*>(expected));
+  if (log_file) {
+    std::fprintf(log_file, "{\"timing_import\":\"%p\",\"winapi\":\"%p\"}\n",
+        reinterpret_cast<void*>(target), reinterpret_cast<void*>(expected));
+  }
   auto result = MH_Initialize();
   auto log_step = [&](const char* step) {
+    if (!log_file) return;
     std::fprintf(log_file, "{\"stage\":\"hook_step\",\"step\":\"%s\",\"status\":\"%s\"}\n",
         step, MH_StatusToString(result));
     std::fflush(log_file);
@@ -707,8 +757,10 @@ DWORD WINAPI initialize(void*) {
     result = MH_EnableHook(reinterpret_cast<void*>(expected));
     log_step("timing_enable");
   }
-  std::fprintf(log_file, "{\"stage\":\"hook_install\",\"result\":\"%s\"}\n", MH_StatusToString(result));
-  std::fflush(log_file);
+  if (log_file) {
+    std::fprintf(log_file, "{\"stage\":\"hook_install\",\"result\":\"%s\"}\n", MH_StatusToString(result));
+    std::fflush(log_file);
+  }
   return result == MH_OK ? 0 : 3;
 }
 }  // namespace
